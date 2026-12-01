@@ -759,7 +759,7 @@ window.JFF_PLAYERS = [
   "full_name": "Almira Suci Maharani",
   "nickname": "Ami",
   "number": "13",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-5-kasya",
@@ -768,7 +768,7 @@ window.JFF_PLAYERS = [
   "full_name": "Kasya Sri Fatma Dewi El Rasyid",
   "nickname": "Kasya",
   "number": "5",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-7-belva",
@@ -777,7 +777,7 @@ window.JFF_PLAYERS = [
   "full_name": "Amelia Belva Ahimsar",
   "nickname": "Belva",
   "number": "7",
-  "position": ""
+  "position": "QB"
  },
  {
   "id": "warwolves-32-taya",
@@ -786,7 +786,7 @@ window.JFF_PLAYERS = [
   "full_name": "Prajnacita Sidharta",
   "nickname": "Taya",
   "number": "32",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-2-abiw",
@@ -795,7 +795,7 @@ window.JFF_PLAYERS = [
   "full_name": "Nabilah Indriani",
   "nickname": "Abiw",
   "number": "2",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-3-yayang",
@@ -804,7 +804,7 @@ window.JFF_PLAYERS = [
   "full_name": "Yang Yuan Febrianis",
   "nickname": "Yayang",
   "number": "3",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-6-raki",
@@ -831,7 +831,7 @@ window.JFF_PLAYERS = [
   "full_name": "Adinda Putri Syahrani",
   "nickname": "Dinda",
   "number": "27",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-20-uti",
@@ -840,7 +840,7 @@ window.JFF_PLAYERS = [
   "full_name": "Mutia Nur Amalina",
   "nickname": "Uti",
   "number": "20",
-  "position": ""
+  "position": "WR"
  },
  {
   "id": "warwolves-18-abin",
@@ -849,7 +849,7 @@ window.JFF_PLAYERS = [
   "full_name": "Shabrina Shalhan",
   "nickname": "Abin",
   "number": "18",
-  "position": ""
+  "position": "DB"
  },
  {
   "id": "warwolves-9-anya",
@@ -867,7 +867,7 @@ window.JFF_PLAYERS = [
   "full_name": "Martina",
   "nickname": "Tea",
   "number": "24",
-  "position": ""
+  "position": "DB"
  },
  {
   "id": "warwolves-12-aninda",
@@ -903,7 +903,7 @@ window.JFF_PLAYERS = [
   "full_name": "Salma Nabilah",
   "nickname": "Salma",
   "number": "25",
-  "position": ""
+  "position": "DB"
  },
  {
   "id": "aozora-21-rifa",
