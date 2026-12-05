@@ -212,17 +212,17 @@
   }
 
   // Seeds 1–8 (men) or 1–4 (women), how each got there, and who they open against.
-  function seedRows(list, opp, how, oppLabel) {
+  function seedRows(list, opp, how, oppLabel, noPts) {
     return list.map((r, i) => {
       const o = list[opp(i)];
       return `<tr data-team="${esc(r.id)}"><td class="rk">${i + 1}</td>
         <td class="tm"><a href="#team-${esc(r.id)}">${logo(r.id)}<span>${esc(name(r.id))}<small class="seed-how">${esc(how(r, i))}</small></span></a></td>
-        <td class="pts">${r.pts}</td><td class="pd">${r.pd > 0 ? '+' : ''}${r.pd}</td>
+        ${noPts ? '' : `<td class="pts">${r.pts}</td><td class="pd">${r.pd > 0 ? '+' : ''}${r.pd}</td>`}
         <td class="vs">${o ? `${oppLabel} #${opp(i) + 1}` : ''}</td></tr>`;
     }).join('');
   }
-  function seedTable(body, oppHead) {
-    return `<div class="tbl-wrap"><table class="st seeds"><thead><tr><th scope="col" style="text-align:center">Seed</th><th scope="col">Team</th><th scope="col">Pts</th><th scope="col">PD</th><th scope="col">${oppHead}</th></tr></thead><tbody>${body}</tbody></table></div>`;
+  function seedTable(body, oppHead, noPts) {
+    return `<div class="tbl-wrap"><table class="st seeds"><thead><tr><th scope="col" style="text-align:center">Seed</th><th scope="col">Team</th>${noPts ? '' : '<th scope="col">Pts</th><th scope="col">PD</th>'}<th scope="col">${oppHead}</th></tr></thead><tbody>${body}</tbody></table></div>`;
   }
   function playoffPicture(done) {
     const head = `<div class="blk-head"><h2 class="blk-title">Playoff picture</h2><span class="blk-sub">${done ? 'Final seeds' : 'If the season ended today'}</span></div>`;
@@ -240,8 +240,8 @@
       ${seedTable(seedRows(seeds, oppIdx, how, 'vs'), 'QF')}
       <p class="tiebreak">Seeds #1–3 are the pool winners, #4–6 the runners-up, #7–8 the two best 3rd-place teams. Each group is ranked by points, point difference, most points scored, fewest points allowed. Quarterfinals: 1v8, 2v7, 3v6, 4v5.</p>
       <div class="group-label" style="margin-top:1.5rem">Places 9–12</div>
-      ${seedTable(seedRows(tier2, (i) => 3 - i, mtHow, 'vs MT'), 'Semi')}
-      <p class="tiebreak">MT #1 is the 3rd-place team that missed the wildcard, MT #2–4 the 4th-place teams. Semifinals: MT1 v MT4, MT2 v MT3.</p>
+      ${seedTable(seedRows(tier2, (i) => 3 - i, mtHow, 'vs MT', true), 'Semi', true)}
+      <p class="tiebreak">MT #1 is the 3rd-place team that missed the wildcard, MT #2–4 the 4th-place teams. Places 9–12 is a knockout bracket: semifinals MT1 v MT4 and MT2 v MT3, winners play for 9th, losers for 11th.</p>
       </section>`;
   }
 
@@ -253,7 +253,12 @@
     const last = games.filter(played).sort((a, b) => byTime(b, a));
     const lastDay = last[0]?.date;
     const ps = Object.keys(pools(div));
-    return `<div class="ov-grid"><div>
+    // Once seeds are set, the Playoff Day brackets lead the page.
+    const trees = poolDone(div) ? bracketTrees(div) : [];
+    const brackets = trees.length ? `<section class="blk"><div class="blk-head"><h2 class="blk-title">Playoff Day</h2><a class="blk-link" href="#${hashFor('playoffs')}">Seeds &amp; details</a></div>
+        <p class="tree-hint">Swipe sideways to follow each bracket to its final.</p>
+        ${trees.map((t) => treeHtml(t, true)).join('')}</section>` : '';
+    return `${brackets}<div class="ov-grid"><div>
       ${nextDay ? `<section class="blk"><div class="blk-head"><h2 class="blk-title">Next up</h2><span class="blk-sub">${fmtDay(nextDay)}</span></div>
         <div class="games">${next.filter((x) => x.date === nextDay).map(gameRow).join('')}</div></section>` : ''}
       ${lastDay ? `<section class="blk"><div class="blk-head"><h2 class="blk-title">Latest results</h2><a class="blk-link" href="#${hashFor('games')}">All games</a></div>
