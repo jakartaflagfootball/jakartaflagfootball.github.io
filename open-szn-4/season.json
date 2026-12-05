@@ -1,7 +1,7 @@
 {
  "name": "Open SZN IV",
  "sample": false,
- "updated": "2026-12-05T16:13:00+07:00",
+ "updated": "2026-12-05T17:12:00+07:00",
  "venue": "DM Sport Tangerang",
  "livestream": "Field 2",
  "points": {
@@ -697,8 +697,8 @@
    "awaySlot": "W:MCSF2",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null,
+   "homeScore": 12,
+   "awayScore": 34,
    "decides": "5th place"
   },
   {
@@ -714,8 +714,8 @@
    "awaySlot": "L:MSF2",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null,
+   "homeScore": 28,
+   "awayScore": 12,
    "decides": "3rd place"
   },
   {
@@ -731,8 +731,8 @@
    "awaySlot": "L:WSF2",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null,
+   "homeScore": 20,
+   "awayScore": 21,
    "decides": "3rd place"
   },
   {
