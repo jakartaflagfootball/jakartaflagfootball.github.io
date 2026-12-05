@@ -1,7 +1,7 @@
 {
  "name": "Open SZN IV",
  "sample": false,
- "updated": "2026-12-05T12:23:00+07:00",
+ "updated": "2026-12-05T16:13:00+07:00",
  "venue": "DM Sport Tangerang",
  "livestream": "Field 2",
  "points": {
@@ -598,8 +598,8 @@
    "awaySlot": "W#4",
    "home": "gorgons",
    "away": "orcas",
-   "homeScore": null,
-   "awayScore": null
+   "homeScore": 6,
+   "awayScore": 0
   },
   {
    "id": "MSF1",
@@ -614,8 +614,8 @@
    "awaySlot": "W:MQF4",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null
+   "homeScore": 20,
+   "awayScore": 26
   },
   {
    "id": "MCSF1",
@@ -630,8 +630,8 @@
    "awaySlot": "L:MQF4",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null
+   "homeScore": 38,
+   "awayScore": 26
   },
   {
    "id": "M11",
@@ -646,8 +646,8 @@
    "awaySlot": "L:MTSF2",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null,
+   "homeScore": 12,
+   "awayScore": 22,
    "decides": "11th place"
   },
   {
@@ -663,8 +663,8 @@
    "awaySlot": "L:MCSF2",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null,
+   "homeScore": 29,
+   "awayScore": 32,
    "decides": "7th place"
   },
   {
@@ -680,8 +680,8 @@
    "awaySlot": "W:MTSF2",
    "home": null,
    "away": null,
-   "homeScore": null,
-   "awayScore": null,
+   "homeScore": 45,
+   "awayScore": 33,
    "decides": "9th place"
   },
   {
