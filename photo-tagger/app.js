@@ -31,6 +31,17 @@
     return JSON.parse(text);
   }
 
+  async function cachedBytes(key, get) {
+    let cache = null;
+    try { cache = await caches.open('pt-search'); const hit = await cache.match('/' + key); if (hit) return hit.arrayBuffer(); } catch {}
+    const buf = await get();
+    try {
+      for (const k of await cache.keys()) await cache.delete(k); // only the current version is worth keeping
+      await cache.put('/' + key, new Response(buf.slice(0)));
+    } catch {}
+    return buf;
+  }
+
   // ─── BACKENDS ───────────────────────────────────────────
   function onlineBackend() {
     const cfg = window.JFF_CONFIG;
@@ -57,6 +68,8 @@
       async signOut() { JFFAuth.signOutGoogle(); await sb.auth.signOut(); },
       async allowed() { return !!ok(await sb.rpc('potw_is_media')); },
       async results() { return gunzipJson(ok(await sb.storage.from(BUCKET).download('results.json.gz'))); },
+      // search fingerprints: downloaded once per version, then kept by the browser
+      async searchData(file) { return cachedBytes(file, async () => ok(await sb.storage.from(BUCKET).download(file)).arrayBuffer()); },
       async faceUrls(paths) {
         const need = [...new Set(paths)].filter((p) => p && !faceCache[p]);
         if (need.length) {
@@ -93,6 +106,7 @@
       async allowed() { return true; },
       async results() { const r = await fetch(base + '/data/results.json', { cache: 'no-store' }); if (!r.ok) throw new Error('Start jff-photo-tagger/serve.py first'); return r.json(); },
       async faceUrls(paths) { return Object.fromEntries(paths.map((p) => [p, base + '/data/' + p])); },
+      async searchData(file) { const r = await fetch(base + '/data/' + file); if (!r.ok) throw new Error('No search data; run analyze.py'); return r.arrayBuffer(); },
       async shortlist() { return load('shortlist', []); },
       async star(id, on) {
         const l = load('shortlist', []).filter((r) => r.photo_id !== id);
@@ -115,7 +129,7 @@
   // ─── STATE ──────────────────────────────────────────────
   const S = {
     data: null, byId: {}, num: {}, photoById: {}, faces: {}, star: {},
-    sort: 'overall', bestOnly: true, starOnly: false, person: null, week: '', game: '', allPeople: false,
+    sort: 'overall', bestOnly: true, starOnly: false, person: null, week: '', game: '', q: null, tags: new Set(), allPeople: false,
     list: [], shown: 0, idx: -1, fixing: null, user: null,
   };
 
@@ -212,6 +226,7 @@
     S.byId = Object.fromEntries(d.people.map((p) => [p.id, p]));
     S.num = Object.fromEntries(d.people.map((p, n) => [p.id, n + 1]));
     names.forEach((r) => { if (S.byId[r.group_id]) S.byId[r.group_id].name = r.name; });
+    d.photos.forEach((p, i) => (p._i = i)); // row in the search fingerprints
     S.photoById = Object.fromEntries(d.photos.map((p) => [p.id, p]));
     fixes.forEach((r) => {
       const p = S.photoById[r.photo_id], f = p?.faces[r.face_idx];
@@ -234,8 +249,192 @@
     } catch (e) { console.warn(e); }
   }
 
+  // ─── SEARCH, SHOT TYPES, BULK DOWNLOAD ──────────────────
+  // Tags come from run.py (tags.py). Typed words that name a player, team, week, number or shot type
+  // become exact filters; any other words go to AI search: the browser turns them into a CLIP
+  // fingerprint (model loaded free from Hugging Face, cached by the browser) and ranks photos by
+  // how close their fingerprints are.
+  const TAGS = [['catch', 'Catch'], ['ball', 'With the ball'], ['celebration', 'Celebration'], ['huddle', 'Huddle'],
+    ['team', 'Team photo'], ['crowd', 'Sideline & crowd'], null,
+    ['closeup', 'Close-up'], ['solo', 'Solo'], ['portrait', 'Portrait'], ['landscape', 'Landscape']];
+  const TAG_LABEL = Object.fromEntries(TAGS.filter(Boolean));
+  const TAG_WORDS = {
+    catch: 'catch', catches: 'catch', catching: 'catch', caught: 'catch', reception: 'catch', receiver: 'catch',
+    throw: 'ball', throws: 'ball', throwing: 'ball', pass: 'ball', passing: 'ball', qb: 'ball', quarterback: 'ball',
+    run: 'ball', running: 'ball', runner: 'ball', carry: 'ball', 'with the ball': 'ball', 'with ball': 'ball',
+    celebration: 'celebration', celebrations: 'celebration', celebrate: 'celebration', celebrating: 'celebration',
+    cheer: 'celebration', cheering: 'celebration', 'high five': 'celebration',
+    huddle: 'huddle', huddles: 'huddle', 'team talk': 'huddle', coach: 'huddle', coaching: 'huddle',
+    'team photo': 'team', 'team photos': 'team', 'group photo': 'team', 'team picture': 'team', posing: 'team', posed: 'team',
+    crowd: 'crowd', fans: 'crowd', sideline: 'crowd', sidelines: 'crowd', spectators: 'crowd', supporters: 'crowd', audience: 'crowd',
+    closeup: 'closeup', 'close-up': 'closeup', 'close up': 'closeup', solo: 'solo', alone: 'solo',
+    portrait: 'portrait', vertical: 'portrait', story: 'portrait', stories: 'portrait',
+    landscape: 'landscape', horizontal: 'landscape',
+  };
+  const STOP = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'and', 'with', 'for', 'from', 'by', 'to', 'me', 'show', 'find',
+    'photo', 'photos', 'picture', 'pictures', 'pic', 'pics', 'shot', 'shots', 'image', 'images', 'some', 'all', 'any',
+    'best', 'good', 'nice', 'great', 'vs', 'versus', 'game', 'games', 'match', 'player', 'players']);
+  const AI_GAP = 0.03, AI_MAX = 400; // keep AI matches close to the best one, at most AI_MAX
+
+  function nameIndex() {
+    const people = {}, teams = {};
+    const add = (m, k, v) => { k = k.toLowerCase().trim(); if (k) (m[k] ||= new Set()).add(v); };
+    S.data.people.forEach((g) => {
+      if (!g.name || isHidden(g)) return;
+      const key = personKey(g.id), pl = linked(g);
+      add(people, g.name, key); add(people, g.name.replace(/\s*#\d+$/, ''), key);
+      if (pl) { add(people, nick(pl), key); add(people, pl.full_name, key); }
+    });
+    Object.values(TEAMS).forEach((t) => { add(teams, t.name, t.id); add(teams, t.name.replace(/\s+(ff|fc)$/i, ''), t.id); });
+    return { people, teams };
+  }
+
+  function parseQuery(text) {
+    const words = text.toLowerCase().replace(/[^\p{L}\p{N}#\s-]/gu, ' ').split(/\s+/).filter(Boolean);
+    const idx = nameIndex();
+    const q = { text, weeks: [], tags: [], people: [], teams: [], nums: [], used: [], rest: [], untagged: [] };
+    for (let i = 0; i < words.length;) {
+      let n = Math.min(4, words.length - i), m;
+      for (; n >= 1; n--) {
+        const ph = words.slice(i, i + n).join(' ');
+        if ((m = ph.match(/^(?:week|wk|day) (\d+)$/)) || (n === 1 && (m = ph.match(/^w(?:eek)?(\d+)$/)))) { q.weeks.push(+m[1]); q.used.push(`Week ${m[1]}`); }
+        else if (n === 1 && (m = ph.match(/^#(\d{1,2})$/))) { q.nums.push(m[1]); q.used.push(`#${m[1]}`); }
+        else if (TAG_WORDS[ph]) { q.tags.push(TAG_WORDS[ph]); q.used.push(TAG_LABEL[TAG_WORDS[ph]]); }
+        else if (idx.people[ph]) { q.people.push([...idx.people[ph]]); q.used.push(ph.replace(/\b\w/g, (c) => c.toUpperCase())); }
+        else if (idx.teams[ph]) { const t = [...idx.teams[ph]][0]; q.teams.push(t); q.used.push(teamName(t)); }
+        else continue;
+        break;
+      }
+      if (n >= 1) { i += n; q.rest.push('|'); }
+      else {
+        const pl = !STOP.has(words[i]) && Object.values(PLAYERS).find((p) => nick(p).toLowerCase() === words[i]);
+        if (pl) { q.untagged.push(nick(pl)); q.rest.push('|'); } else q.rest.push(words[i]);
+        i++;
+      }
+    }
+    // words not understood go to AI search as the phrase they were typed in ("player diving on the ground")
+    const parts = q.rest.join(' ').split('|').map((x) => x.trim()).filter((x) => x && x.split(' ').some((w) => !STOP.has(w)));
+    q.ai = parts.join(', ');
+    return q;
+  }
+
+  function queryMatch(q, p) {
+    if (q.untagged.length) return false;
+    if (q.weeks.length && !q.weeks.includes(folderInfo(p.folder).week)) return false;
+    if (q.tags.some((t) => !(p.tags || []).includes(t))) return false;
+    for (const keys of q.people) if (!p.people.some((id) => keys.includes(personKey(id)))) return false;
+    for (const t of q.teams) {
+      if (!(S.data.games?.[p.folder] || []).includes(t) && !p.people.some((id) => linked(S.byId[id])?.team === t)) return false;
+    }
+    for (const n of q.nums) if (!p.people.some((id) => linked(S.byId[id])?.number === n)) return false;
+    return true;
+  }
+
+  const AI = {};
+  const canAI = () => !!S.data.search?.file;
+  async function aiEmbed(text) {
+    if (!AI.model) {
+      const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
+      const id = S.data.search.model;
+      [AI.tok, AI.model] = await Promise.all([T.AutoTokenizer.from_pretrained(id),
+        T.CLIPTextModelWithProjection.from_pretrained(id, { dtype: 'q8' })]);
+    }
+    const { text_embeds: e } = await AI.model(AI.tok([text], { padding: true, truncation: true }));
+    const v = Float32Array.from(e.data), n = Math.hypot(...v);
+    return v.map((x) => x / n);
+  }
+  async function aiScores(text) {
+    const [v, buf] = await Promise.all([aiEmbed(`a photo of ${text}`), AI.emb || api.searchData(S.data.search.file)]);
+    AI.emb = buf;
+    const E = new Int8Array(buf), d = S.data.search.dim, sc = S.data.search.scale, out = new Float32Array(E.length / d);
+    for (let r = 0, o = 0; r < out.length; r++, o += d) {
+      let s = 0;
+      for (let k = 0; k < d; k++) s += E[o + k] * v[k];
+      out[r] = s * sc;
+    }
+    return out;
+  }
+
+  async function runSearch(text) {
+    text = text.trim();
+    S.q = text ? parseQuery(text) : null;
+    if (S.q?.ai && canAI()) {
+      const q = S.q;
+      q.loading = true; renderNote(); renderGrid();
+      const slow = setTimeout(() => { if (q.loading) { q.slow = true; renderNote(); } }, 1500);
+      try { q.sim = await aiScores(q.ai); }
+      catch (e) { console.error(e); q.failed = true; toast("AI search couldn't load. Check the connection and try again.", 'error'); }
+      clearTimeout(slow); q.loading = false;
+      if (S.q !== q) return; // a newer search started meanwhile
+    }
+    renderNote(); renderTags(); renderGrid();
+  }
+
+  function renderNote() {
+    const q = S.q, el = $('#searchNote');
+    if (!q) { el.innerHTML = ''; return; }
+    const ai = !q.ai ? '' : !canAI() || q.failed
+      ? `<span class="qt no" title="Not understood">${esc(q.ai)}</span>`
+      : `<span class="qt ai" title="AI search">✦ ${esc(q.ai)}</span>`;
+    const un = q.untagged.map((u) => `<span class="qt no" title="No faces named ${esc(u)} yet">${esc(u)}</span>`).join('');
+    el.innerHTML = `<span>Showing</span>${q.used.map((u) => `<span class="qt">${esc(u)}</span>`).join('')}${un}${ai}` +
+      (q.untagged.length ? `<span>${esc(q.untagged.join(', '))} ${q.untagged.length > 1 ? "aren't" : "isn't"} named on any face yet: name them under All faces.</span>` : '') +
+      (q.loading ? `<span>${q.slow && !AI.model ? 'Loading AI search, first time on this device only (about 65 MB)…' : 'Searching…'}</span>` : '') +
+      '<button type="button" id="clearSearch">Clear</button>';
+    $('#clearSearch').onclick = () => { $('#q').value = ''; runSearch(''); };
+  }
+
+  // Shot-type chips (any number at once); counts are for the chosen week/game
+  function renderTags() {
+    const n = {};
+    S.data.photos.forEach((p) => { if (inGame(p) && (!S.bestOnly || p.best_in_burst)) (p.tags || []).forEach((t) => (n[t] = (n[t] || 0) + 1)); });
+    $('#tags').innerHTML = TAGS.map((t) => !t ? '<span class="sep"></span>'
+      : `<button class="chip" data-tag="${t[0]}" aria-pressed="${S.tags.has(t[0])}">${t[1]}<small>${n[t[0]] || 0}</small></button>`).join('');
+  }
+  $('#tags').onclick = (e) => {
+    const b = e.target.closest('[data-tag]'); if (!b) return;
+    const t = b.dataset.tag; S.tags.has(t) ? S.tags.delete(t) : S.tags.add(t);
+    renderTags(); renderGrid();
+  };
+  $('#searchForm').onsubmit = (e) => { e.preventDefault(); $('#q').blur(); runSearch($('#q').value); };
+  $('#q').addEventListener('search', () => { if (!$('#q').value) runSearch(''); }); // the ✕ in the box
+
+  // Search + chips + filters applied to a list, AI-ranked when the search has AI words
+  function applySearch(list) {
+    if (S.tags.size) list = list.filter((p) => [...S.tags].every((t) => (p.tags || []).includes(t)));
+    const q = S.q;
+    if (!q) return list;
+    list = list.filter((p) => queryMatch(q, p));
+    if (q.sim) {
+      const best = list.reduce((m, p) => Math.max(m, q.sim[p._i]), -1);
+      list = list.filter((p) => q.sim[p._i] >= best - AI_GAP).sort((a, b) => q.sim[b._i] - q.sim[a._i]).slice(0, AI_MAX);
+      list.aiRanked = true;
+    }
+    return list;
+  }
+
+  // Bulk download: originals straight from Google Drive, one after another (separate files)
+  const DL_MAX = 150;
+  async function downloadAll() {
+    const list = S.list, n = list.length, btn = $('#dlAll');
+    if (!n || btn.dataset.busy) return;
+    if (n > DL_MAX) { toast(`That's ${n} photos. Narrow it down to ${DL_MAX} or fewer first (shortlist, search or a game).`, 'error'); return; }
+    if (!confirm(`Download ${n} full-quality photo${n === 1 ? '' : 's'} from Google Drive?\n\nThey arrive as separate files. If your browser asks to allow multiple downloads, choose Allow.`)) return;
+    btn.dataset.busy = 1;
+    for (let k = 0; k < n; k++) {
+      btn.textContent = `⤓ ${k + 1} of ${n}…`;
+      const f = document.createElement('iframe');
+      f.hidden = true; f.src = driveDownload(list[k].id);
+      document.body.append(f); setTimeout(() => f.remove(), 120000);
+      await new Promise((r) => setTimeout(r, 900));
+    }
+    delete btn.dataset.busy; btn.textContent = '⤓ Download these';
+    toast(`Started ${n} download${n === 1 ? '' : 's'}`);
+  }
+  $('#dlAll').onclick = downloadAll;
+
   // ─── RENDER ─────────────────────────────────────────────
-  function renderAll() { renderHeader(); renderGames(); renderSort(); renderPeople(); renderGrid(); }
+  function renderAll() { renderHeader(); renderGames(); renderSort(); renderTags(); renderPeople(); renderGrid(); }
 
   function renderHeader() {
     const d = S.data;
@@ -254,7 +453,7 @@
     wsel.innerHTML = `<option value="">All weeks (${S.data.photos.length})</option>` +
       ws.map((w) => `<option value="${w}">${w ? `Week ${w}` : 'Other'} (${weeks[w]})</option>`).join('');
     wsel.value = S.week;
-    wsel.onchange = () => { S.week = wsel.value; S.game = ''; renderGames(); renderPeople(); renderGrid(); };
+    wsel.onchange = () => { S.week = wsel.value; S.game = ''; renderGames(); renderTags(); renderPeople(); renderGrid(); };
 
     // games of the chosen week, grouped by photographer
     const games = {};
@@ -272,7 +471,7 @@
         gs.map((g) => `<option value="${esc(g.game)}">${esc(g.label)} (${g.n})</option>`).join('') + '</optgroup>';
     }
     const sel = $('#game'); sel.innerHTML = html; sel.value = S.game;
-    sel.onchange = () => { S.game = sel.value; renderPeople(); renderGrid(); };
+    sel.onchange = () => { S.game = sel.value; renderTags(); renderPeople(); renderGrid(); };
   }
 
   function renderSort() {
@@ -505,7 +704,8 @@
     if (S.starOnly) list = list.filter((p) => S.star[p.id]);
     if (S.person) list = list.filter((p) => p.people.some((id) => personKey(id) === S.person));
     else if (S.bestOnly && !S.starOnly) list = list.filter((p) => p.best_in_burst);
-    return [...list].sort((a, b) => b.scores[S.sort] - a.scores[S.sort]);
+    list = applySearch(list);
+    return list.aiRanked ? list : [...list].sort((a, b) => b.scores[S.sort] - a.scores[S.sort]);
   }
 
   function renderGrid() {
@@ -518,7 +718,7 @@
     $('#bestOnly').setAttribute('aria-pressed', S.bestOnly);
     $('#bestOnly').style.opacity = S.person || S.starOnly ? 0.4 : 1;
     $('#starOnly').setAttribute('aria-pressed', S.starOnly);
-    $('#countLabel').textContent = `${S.list.length} photos · sorted by ${LABEL[S.sort].toLowerCase()}`;
+    $('#countLabel').textContent = `${S.list.length} photos · ${S.list.aiRanked ? 'best AI match first' : `sorted by ${LABEL[S.sort].toLowerCase()}`}`;
     S.shown = 0;
     $('#grid').innerHTML = S.list.length ? '' : `<div class="empty">${S.starOnly ? 'Nothing shortlisted here yet. Tap ★ on a photo to add it.' : 'No photos match.'}</div>`;
     morePhotos();
@@ -714,7 +914,7 @@
   });
   $('#fp').addEventListener('keydown', (e) => { if (e.target.id === 'fpInput' && e.key === 'Enter') nameFromPanel(e.target.value.trim()); });
   $('#lb').addEventListener('click', (e) => { if (e.target.id === 'lb' || e.target.classList.contains('lb-inner')) closeLb(); });
-  $('#bestOnly').onclick = () => { if (S.person || S.starOnly) return; S.bestOnly = !S.bestOnly; renderGrid(); };
+  $('#bestOnly').onclick = () => { if (S.person || S.starOnly) return; S.bestOnly = !S.bestOnly; renderTags(); renderGrid(); };
   $('#starOnly').onclick = () => { S.starOnly = !S.starOnly; renderGrid(); };
   $('#filterTag').onclick = () => { S.person = null; renderPeople(); renderGrid(); };
   document.addEventListener('keydown', (e) => {
