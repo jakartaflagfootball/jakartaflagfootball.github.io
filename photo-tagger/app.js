@@ -128,8 +128,8 @@
 
   // ─── STATE ──────────────────────────────────────────────
   const S = {
-    data: null, byId: {}, num: {}, photoById: {}, faces: {}, star: {},
-    sort: 'overall', bestOnly: true, starOnly: false, person: null, week: '', game: '', q: null, tags: new Set(), allPeople: false,
+    data: null, byId: {}, num: {}, photoById: {}, faces: {}, star: {}, src: {},
+    sort: 'overall', bestOnly: true, starOnly: false, person: null, path: [], q: null, tags: new Set(), allPeople: false,
     list: [], shown: 0, idx: -1, fixing: null, user: null,
   };
 
@@ -164,25 +164,28 @@
     if (c.length === 1) return { name: rosterName(c[0]) };
     return c.length > 1 ? { name: t, choices: c } : { name: t };
   }
-  // Week and game from folder names: "… WEEK 3 …" or "2. DAY 3" (a day is that week's match day).
-  // A game is the folder without its "FIRST HALF"/"SECOND HALF" part, so both halves count as one.
-  const WEEK_RE = /\b(?:week|day)\s*(\d+)/i, HALF_RE = /^(first|second)\s+half$/i;
+  // Week from folder names: "… WEEK 3 …" or "2. DAY 3" (a day is that week's match day); used by "week 3" in search.
+  const WEEK_RE = /\b(?:week|day)\s*(\d+)/i;
   const clean = (s) => s.replace(/^\s*\d+\.\s*/, '').trim();
-  const FOLDERS = {};
-  function folderInfo(f) {
-    if (FOLDERS[f]) return FOLDERS[f];
-    const parts = f.split('/');
-    const wi = parts.findIndex((s) => WEEK_RE.test(s));
-    const week = wi >= 0 ? +parts[wi].match(WEEK_RE)[1] : 0;
-    const gameParts = parts.filter((s, i) => !(i === parts.length - 1 && HALF_RE.test(s.trim())));
-    // photographer: the @handles a folder name starts with ("@KVN_MEDIA 20261122 … @DM SPORT" → @KVN_MEDIA)
-    const by = [...new Set(parts.flatMap((s) => { const t = s.trim().split(/\s+/), k = t.findIndex((x) => !x.startsWith('@')); return t.slice(0, k < 0 ? t.length : k); }))].join(' ');
-    let rest = gameParts.slice(wi + 1).map(clean);
-    if (!rest.length) rest = [clean(parts[wi] || parts[parts.length - 1]).replace(WEEK_RE, '').trim() || 'All'];
-    return (FOLDERS[f] = { week, game: gameParts.join('/'), label: rest.join(' › '), by });
+  const WEEKS = {};
+  const weekOf = (f) => (WEEKS[f] ??= +((String(f).match(WEEK_RE) || [])[1] || 0));
+
+  // ─── FOLDERS ────────────────────────────────────────────
+  // Every photo sits in one tree: All photos › Events › <event> › <its Drive folders>, or
+  // All photos › Other links › <link name> › … for a Drive link that isn't tied to an event.
+  // results.json lists the Drive links run.py read as `sources` ([{ id, name, event, date, url }]) and each
+  // photo names its `source`; `folder` is the path inside that link. Results from before sources existed
+  // are one event: results.event, or "This season".
+  const EVENTS = 'Events', OTHER = 'Other links', ROOT = 'All photos';
+  function photoPath(p) {
+    const src = S.src[p.source];
+    const head = !src ? [EVENTS, S.data.event || 'This season']
+      : src.event ? [EVENTS, src.event] : [OTHER, src.name || `Link ${p.source}`];
+    return [...head, ...String(p.folder || '').split('/').map((x) => x.trim()).filter(Boolean)];
   }
-  const inWeek = (p) => !S.week || String(folderInfo(p.folder).week) === S.week;
-  const inGame = (p) => inWeek(p) && (!S.game || folderInfo(p.folder).game === S.game);
+  const inScope = (p) => S.path.every((seg, i) => p._path[i] === seg);
+  // which teams played in a photo's game (run.py keys these "<source>:<folder>" once it writes sources)
+  const gamesOf = (p) => S.data.games?.[p.source != null ? `${p.source}:${p.folder}` : p.folder] || [];
   const recomputePeople = (p) => { p.people = [...new Set(p.faces.map((f) => f.person).filter((g) => g != null))]; };
 
   // ─── GATE ───────────────────────────────────────────────
@@ -226,7 +229,8 @@
     S.byId = Object.fromEntries(d.people.map((p) => [p.id, p]));
     S.num = Object.fromEntries(d.people.map((p, n) => [p.id, n + 1]));
     names.forEach((r) => { if (S.byId[r.group_id]) S.byId[r.group_id].name = r.name; });
-    d.photos.forEach((p, i) => (p._i = i)); // row in the search fingerprints
+    S.src = Object.fromEntries((d.sources || []).map((x) => [x.id, x]));
+    d.photos.forEach((p, i) => { p._i = i; p._path = photoPath(p); }); // _i: row in the search fingerprints
     S.photoById = Object.fromEntries(d.photos.map((p) => [p.id, p]));
     fixes.forEach((r) => {
       const p = S.photoById[r.photo_id], f = p?.faces[r.face_idx];
@@ -320,11 +324,11 @@
 
   function queryMatch(q, p) {
     if (q.untagged.length) return false;
-    if (q.weeks.length && !q.weeks.includes(folderInfo(p.folder).week)) return false;
+    if (q.weeks.length && !q.weeks.includes(weekOf(p.folder))) return false;
     if (q.tags.some((t) => !(p.tags || []).includes(t))) return false;
     for (const keys of q.people) if (!p.people.some((id) => keys.includes(personKey(id)))) return false;
     for (const t of q.teams) {
-      if (!(S.data.games?.[p.folder] || []).includes(t) && !p.people.some((id) => linked(S.byId[id])?.team === t)) return false;
+      if (!gamesOf(p).includes(t) && !p.people.some((id) => linked(S.byId[id])?.team === t)) return false;
     }
     for (const n of q.nums) if (!p.people.some((id) => linked(S.byId[id])?.number === n)) return false;
     return true;
@@ -384,10 +388,10 @@
     $('#clearSearch').onclick = () => { $('#q').value = ''; runSearch(''); };
   }
 
-  // Shot-type chips (any number at once); counts are for the chosen week/game
+  // Shot-type chips (any number at once); counts are for the open folder
   function renderTags() {
     const n = {};
-    S.data.photos.forEach((p) => { if (inGame(p) && (!S.bestOnly || p.best_in_burst)) (p.tags || []).forEach((t) => (n[t] = (n[t] || 0) + 1)); });
+    S.data.photos.forEach((p) => { if (inScope(p) && (!S.bestOnly || p.best_in_burst)) (p.tags || []).forEach((t) => (n[t] = (n[t] || 0) + 1)); });
     $('#tags').innerHTML = TAGS.map((t) => !t ? '<span class="sep"></span>'
       : `<button class="chip" data-tag="${t[0]}" aria-pressed="${S.tags.has(t[0])}">${t[1]}<small>${n[t[0]] || 0}</small></button>`).join('');
   }
@@ -418,7 +422,7 @@
   async function downloadAll() {
     const list = S.list, n = list.length, btn = $('#dlAll');
     if (!n || btn.dataset.busy) return;
-    if (n > DL_MAX) { toast(`That's ${n} photos. Narrow it down to ${DL_MAX} or fewer first (shortlist, search or a game).`, 'error'); return; }
+    if (n > DL_MAX) { toast(`That's ${n} photos. Narrow it down to ${DL_MAX} or fewer first (shortlist, search or a folder).`, 'error'); return; }
     if (!confirm(`Download ${n} full-quality photo${n === 1 ? '' : 's'} from Google Drive?\n\nThey arrive as separate files. If your browser asks to allow multiple downloads, choose Allow.`)) return;
     btn.dataset.busy = 1;
     for (let k = 0; k < n; k++) {
@@ -434,7 +438,7 @@
   $('#dlAll').onclick = downloadAll;
 
   // ─── RENDER ─────────────────────────────────────────────
-  function renderAll() { renderHeader(); renderGames(); renderSort(); renderTags(); renderPeople(); renderGrid(); }
+  function renderAll() { S.path = pathFromHash(); renderHeader(); renderFolders(); renderSort(); renderTags(); renderPeople(); renderGrid(); }
 
   function renderHeader() {
     const d = S.data;
@@ -445,34 +449,51 @@
     $('#starOnly').textContent = `★ Shortlist (${Object.keys(S.star).length})`;
   }
 
-  function renderGames() {
-    const weeks = {};
-    S.data.photos.forEach((p) => { const w = folderInfo(p.folder).week; weeks[w] = (weeks[w] || 0) + 1; });
-    const ws = Object.keys(weeks).map(Number).sort((a, b) => (a || 1e9) - (b || 1e9));
-    const wsel = $('#week');
-    wsel.innerHTML = `<option value="">All weeks (${S.data.photos.length})</option>` +
-      ws.map((w) => `<option value="${w}">${w ? `Week ${w}` : 'Other'} (${weeks[w]})</option>`).join('');
-    wsel.value = S.week;
-    wsel.onchange = () => { S.week = wsel.value; S.game = ''; renderGames(); renderTags(); renderPeople(); renderGrid(); };
-
-    // games of the chosen week, grouped by photographer
-    const games = {};
-    S.data.photos.filter(inWeek).forEach((p) => {
-      const i = folderInfo(p.folder);
-      (games[i.game] ||= { ...i, n: 0 }).n++;
-    });
-    const byWho = {};
-    Object.values(games).sort((a, b) => (a.week || 1e9) - (b.week || 1e9) || a.game.localeCompare(b.game, undefined, { numeric: true }))
-      .forEach((g) => (byWho[(S.week ? '' : `Week ${g.week || '?'} · `) + (g.by || 'Other')] ||= []).push(g));
-    const n = S.data.photos.filter(inWeek).length;
-    let html = `<option value="">All games (${n})</option>`;
-    for (const [who, gs] of Object.entries(byWho)) {
-      html += `<optgroup label="${esc(who)}">` +
-        gs.map((g) => `<option value="${esc(g.game)}">${esc(g.label)} (${g.n})</option>`).join('') + '</optgroup>';
-    }
-    const sel = $('#game'); sel.innerHTML = html; sel.value = S.game;
-    sel.onchange = () => { S.game = sel.value; renderTags(); renderPeople(); renderGrid(); };
+  // Breadcrumb for the open folder, then its subfolders. Search, chips, faces and download all work
+  // on whatever folder is open, at any depth.
+  function eventDate(name) {
+    const ds = (S.data.sources || []).filter((x) => x.event === name).map((x) => x.date || '').sort();
+    return ds[ds.length - 1] || '';
   }
+  function renderFolders() {
+    const depth = S.path.length, kids = {};
+    S.data.photos.forEach((p) => { if (inScope(p) && p._path.length > depth) kids[p._path[depth]] = (kids[p._path[depth]] || 0) + 1; });
+    let names = Object.keys(kids);
+    const num = (a, b) => a.localeCompare(b, undefined, { numeric: true });
+    if (depth === 0) names.sort((a, b) => (a === EVENTS ? -1 : b === EVENTS ? 1 : num(a, b)));
+    else if (depth === 1 && S.path[0] === EVENTS) names.sort((a, b) => eventDate(b).localeCompare(eventDate(a)) || num(b, a)); // newest event first
+    else names.sort(num);
+    const here = S.data.photos.filter(inScope).length;
+    const crumbs = [ROOT, ...S.path].map((seg, i) => i === depth
+      ? `<b aria-current="location">${esc(i ? clean(seg) : seg)} <small>${here}</small></b>`
+      : `<button type="button" data-depth="${i}">${esc(i ? clean(seg) : seg)}</button>`).join('<span class="sep">›</span>');
+    $('#folders').innerHTML = `<div class="crumbs">${crumbs}</div>` + (names.length
+      ? `<div class="subfolders">${names.map((n) => `<button type="button" class="chip folder" data-name="${esc(n)}">📁 ${esc(clean(n))}<small>${kids[n]}</small></button>`).join('')}</div>`
+      : '');
+  }
+  function openFolder(path) {
+    S.path = path;
+    const h = path.length ? '#/' + path.map(encodeURIComponent).join('/') : '';
+    if (location.hash !== h) history.pushState(null, '', h || location.pathname + location.search); // Back goes up a folder
+    renderFolders(); renderTags(); renderPeople(); renderGrid();
+    if (S.q?.sim) renderNote();
+  }
+  function pathFromHash() {
+    const raw = location.hash.replace(/^#\/?/, '');
+    if (!raw) return [];
+    const path = raw.split('/').map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
+    // keep the deepest part of the link that still exists
+    while (path.length && !S.data.photos.some((p) => path.every((seg, i) => p._path[i] === seg))) path.pop();
+    return path;
+  }
+  $('#folders').onclick = (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.depth != null) openFolder(S.path.slice(0, +b.dataset.depth));
+    else if (b.dataset.name != null) openFolder([...S.path, b.dataset.name]);
+  };
+  const followLink = () => { if (S.data) { S.path = pathFromHash(); renderFolders(); renderTags(); renderPeople(); renderGrid(); } };
+  window.addEventListener('popstate', followLink);
+  window.addEventListener('hashchange', followLink);
 
   function renderSort() {
     $('#sort').innerHTML = KEYS.map(([k, l]) => `<button data-k="${k}" aria-pressed="${k === S.sort}">${l}</button>`).join('');
@@ -482,7 +503,7 @@
   async function renderPeople() {
     const el = $('#people');
     const counts = {};
-    S.data.photos.forEach((p) => { if (inGame(p)) p.people.forEach((id) => (counts[id] = (counts[id] || 0) + 1)); });
+    S.data.photos.forEach((p) => { if (inScope(p)) p.people.forEach((id) => (counts[id] = (counts[id] || 0) + 1)); });
     // only faces waiting on a suggested name (plus the one being filtered on); the rest live in All faces
     const scoped = S.data.people.filter((p) => counts[p.id] && (openSugg(p).length || S.person === personKey(p.id)))
       .sort((a, b) => (openSugg(b)[0]?.votes || 0) - (openSugg(a)[0]?.votes || 0) || counts[b.id] - counts[a.id]);
@@ -700,7 +721,7 @@
   }
 
   function filtered() {
-    let list = S.data.photos.filter(inGame);
+    let list = S.data.photos.filter(inScope);
     if (S.starOnly) list = list.filter((p) => S.star[p.id]);
     if (S.person) list = list.filter((p) => p.people.some((id) => personKey(id) === S.person));
     else if (S.bestOnly && !S.starOnly) list = list.filter((p) => p.best_in_burst);
@@ -794,7 +815,7 @@
     $('#side').innerHTML = `
       <h2 style="color:${color(s.overall)}">${s.overall}<small>overall</small></h2>
       <div class="rows">${KEYS.slice(1).map(([k, l]) => `<div class="row"><span class="k">${l}</span><i><b style="--v:${s[k] / 100};--c:${color(s[k])}"></b></i><span class="v">${s[k]}</span></div>`).join('')}</div>
-      <div class="file mono">${esc(p.folder)}/${esc(p.name)}${p.burst_size > 1 ? ` · burst of ${p.burst_size}${p.best_in_burst ? ' (best)' : ''}` : ''}</div>
+      <div class="file mono">${esc(p._path.map(clean).join(' › '))} › ${esc(p.name)}${p.burst_size > 1 ? ` · burst of ${p.burst_size}${p.best_in_burst ? ' (best)' : ''}` : ''}</div>
       <div class="actions">
         <button class="btn gold" id="lbStar" aria-pressed="${!!st}">${st ? '★ Shortlisted' : '☆ Add to shortlist'}</button>
         <a class="btn primary" href="${driveDownload(p.id)}" rel="noopener">Download original</a>
@@ -832,7 +853,7 @@
   function renderPicks(p, f) {
     const g = f.person != null ? S.byId[f.person] : null;
     const sugg = (g?.sugg || []).map((x) => PLAYERS[x.player]).filter(Boolean);
-    const teams = (S.data.games?.[p.folder] || []).length ? S.data.games[p.folder] : g?.teams || [];
+    const teams = gamesOf(p).length ? gamesOf(p) : g?.teams || [];
     const chip = (pl, sug) => `<button class="pl ${sug ? 'sug' : ''}" data-player="${esc(pl.id)}"><b>#${esc(pl.number)}</b>${esc(nick(pl))}</button>`;
     let html = sugg.length ? `<h4>Suggested from jersey number</h4><div class="row-chips">${sugg.map((pl) => chip(pl, true)).join('')}</div>` : '';
     teams.forEach((t) => { const ps = teamPlayers(t); if (ps.length) html += `<h4>${esc(teamName(t))}</h4><div class="row-chips">${ps.map((pl) => chip(pl, false)).join('')}</div>`; });

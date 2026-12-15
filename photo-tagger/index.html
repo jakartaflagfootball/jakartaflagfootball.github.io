@@ -106,16 +106,22 @@ h2{font-size:24px;font-weight:700}
 .search-note button:hover{text-decoration:underline}
 .search-note button:active{transform:scale(.95)}
 .search-note button:focus-visible{outline:2px solid var(--accent)}
+.folders{flex:1 1 100%;display:flex;flex-direction:column;gap:6px}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;font-size:14px}
+.crumbs button{all:unset;cursor:pointer;color:var(--muted);padding:3px 6px;border-radius:6px}
+.crumbs button:hover{color:var(--ink);background:var(--surface)}
+.crumbs button:focus-visible{outline:2px solid var(--accent)}
+.crumbs b{color:var(--ink);font-weight:600;padding:3px 6px}
+.crumbs small,.chip.folder small{font:500 11px "IBM Plex Mono";color:var(--muted);margin-left:6px}
+.crumbs .sep{color:var(--muted);opacity:.6}
+.subfolders{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.subfolders::-webkit-scrollbar{display:none}
 .shot-tags{flex:1 1 100%;display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
 .shot-tags::-webkit-scrollbar{display:none}
 .shot-tags .chip small{opacity:.6;margin-left:4px}
 .shot-tags .sep{flex:0 0 1px;background:var(--line);margin:4px 2px}
 .shot-tags .chip{flex:0 0 auto}
 @media(max-width:699px){.toolbar{position:static}}
-select.pick{appearance:none;-webkit-appearance:none;max-width:min(360px,100%);background:var(--surface) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M1 1l4 4 4-4' stroke='%2393a097' fill='none' stroke-width='1.5'/></svg>") no-repeat right 12px center;
-  border:1px solid var(--line);border-radius:999px;color:var(--ink);font:500 13px "IBM Plex Sans";padding:6px 32px 6px 14px;cursor:pointer;text-overflow:ellipsis}
-select.pick:hover{border-color:var(--muted)}
-select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--s4);padding:var(--s4) 0 var(--s7)}
 .card{background:var(--surface);border-radius:var(--r);overflow:hidden;box-shadow:var(--sh-raised);border:1px solid var(--line);
@@ -284,6 +290,7 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     </section>
 
     <div class="toolbar" role="toolbar" aria-label="Sort and filter">
+      <nav class="folders" id="folders" aria-label="Folders"></nav>
       <form class="search" id="searchForm" role="search">
         <input id="q" type="search" enterkeyhint="search" autocomplete="off" aria-label="Search photos"
           placeholder="Search: raziq catch week 3, orcas celebration, or describe a shot">
@@ -291,8 +298,6 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       </form>
       <div class="search-note" id="searchNote" aria-live="polite"></div>
       <div class="shot-tags" id="tags" role="group" aria-label="Shot type"></div>
-      <select class="pick" id="week" aria-label="Week"></select>
-      <select class="pick" id="game" aria-label="Game"></select>
       <div class="seg" id="sort" role="group" aria-label="Sort by"></div>
       <button class="chip" id="starOnly" aria-pressed="false">★ Shortlist</button>
       <button class="chip" id="bestOnly" aria-pressed="true" title="Hide near-duplicate frames from the same burst">Best of each burst</button>
@@ -348,6 +353,6 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <script src="../vote/config.js"></script>
 <script src="../vote/jff-auth.js"></script>
 <script src="../vote/roster.js"></script>
-<script src="app.js?v=search1"></script>
+<script src="app.js?v=folders1"></script>
 </body>
 </html>
