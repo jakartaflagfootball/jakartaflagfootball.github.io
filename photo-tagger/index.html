@@ -112,6 +112,20 @@ h2{font-size:24px;font-weight:700}
 .shot-tags .sep{flex:0 0 1px;background:var(--line);margin:4px 2px}
 .shot-tags .chip{flex:0 0 auto}
 @media(max-width:699px){.toolbar{position:static}}
+.folders{flex:1 1 100%;display:flex;flex-direction:column;gap:6px;min-width:0}
+.folders .crumbs{display:flex;align-items:center;gap:2px;flex-wrap:wrap;font-size:13px}
+.folders .crumb{all:unset;cursor:pointer;padding:3px 8px;border-radius:8px;color:var(--muted);font-weight:500;transition:transform .25s var(--spring)}
+.folders .crumb:hover{color:var(--ink);background:var(--surface)}
+.folders .crumb:active{transform:scale(.96)}
+.folders .crumb:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.folders .crumb[aria-current]{color:var(--ink);font-weight:600}
+.folders .crumb.auto{font-style:normal}
+.folders .sep{color:var(--line)}
+.folders .n{margin-left:6px;color:var(--muted);font-size:12px}
+.folders .kids{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding-bottom:2px}
+.folders .kids::-webkit-scrollbar{display:none}
+.folders .kids .chip{flex:0 0 auto}
+.folders .kids .chip small{opacity:.6;margin-left:4px}
 select.pick{appearance:none;-webkit-appearance:none;max-width:min(360px,100%);background:var(--surface) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='6'><path d='M1 1l4 4 4-4' stroke='%2393a097' fill='none' stroke-width='1.5'/></svg>") no-repeat right 12px center;
   border:1px solid var(--line);border-radius:999px;color:var(--ink);font:500 13px "IBM Plex Sans";padding:6px 32px 6px 14px;cursor:pointer;text-overflow:ellipsis}
 select.pick:hover{border-color:var(--muted)}
@@ -286,13 +300,12 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
     <div class="toolbar" role="toolbar" aria-label="Sort and filter">
       <form class="search" id="searchForm" role="search">
         <input id="q" type="search" enterkeyhint="search" autocomplete="off" aria-label="Search photos"
-          placeholder="Search: raziq catch week 3, orcas celebration, or describe a shot">
+          placeholder="Search: raziq catch week 3, open szn huddle, or describe a shot">
         <button class="btn primary" type="submit">Search</button>
       </form>
       <div class="search-note" id="searchNote" aria-live="polite"></div>
       <div class="shot-tags" id="tags" role="group" aria-label="Shot type"></div>
-      <select class="pick" id="week" aria-label="Week"></select>
-      <select class="pick" id="game" aria-label="Game"></select>
+      <nav class="folders" id="folders" aria-label="Folders"></nav>
       <div class="seg" id="sort" role="group" aria-label="Sort by"></div>
       <button class="chip" id="starOnly" aria-pressed="false">★ Shortlist</button>
       <button class="chip" id="bestOnly" aria-pressed="true" title="Hide near-duplicate frames from the same burst">Best of each burst</button>
@@ -348,6 +361,6 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <script src="../vote/config.js"></script>
 <script src="../vote/jff-auth.js"></script>
 <script src="../vote/roster.js"></script>
-<script src="app.js?v=search1"></script>
+<script src="app.js?v=events1"></script>
 </body>
 </html>

@@ -128,12 +128,16 @@
 
   // ─── STATE ──────────────────────────────────────────────
   const S = {
-    data: null, byId: {}, num: {}, photoById: {}, faces: {}, star: {},
-    sort: 'overall', bestOnly: true, starOnly: false, person: null, week: '', game: '', q: null, tags: new Set(), allPeople: false,
+    data: null, byId: {}, num: {}, photoById: {}, faces: {}, star: {}, inEvent: {},
+    sort: 'overall', bestOnly: true, starOnly: false, person: null, path: [], q: null, tags: new Set(), allPeople: false,
     list: [], shown: 0, idx: -1, fixing: null, user: null,
   };
 
   // ─── ROSTER (vote/roster.js) ────────────────────────────
+  // Teams, names and jersey numbers only exist for the event the roster is for. Outside it (community
+  // sessions, other events) faces are just names: no roster picks, jersey or team matching, or roster checks.
+  const ROSTER_EVENT = window.JFF_ROSTER_EVENT || 'Open SZN IV';
+  const inRoster = (p) => folderInfo(p.folder).event === ROSTER_EVENT;
   const TEAMS = Object.fromEntries((window.JFF_TEAMS || []).map((t) => [t.id, t]));
   const PLAYERS = Object.fromEntries((window.JFF_PLAYERS || []).map((p) => [p.id, p]));
   const nick = (p) => (p.nickname || p.full_name.split(' ')[0]).trim();
@@ -152,8 +156,11 @@
   const personLabel = (id) => { const p = S.byId[id]; return !p ? 'Unknown' : isHidden(p) ? 'Not a player' : p.name || `Person ${S.num[id]}`; };
   const personKey = (id) => { const p = S.byId[id]; return p && p.name && !isHidden(p) ? 'n:' + p.name.toLowerCase() : 'g:' + id; };
   const linked = (p) => (p?.name && !isHidden(p) ? BY_NAME[p.name.toLowerCase()] : null); // roster player a name points to
+  // face groups belong to one event (run.py splits them); roster details only for the roster's event
+  const rosterGroup = (p) => !!p && (p.event ? p.event === ROSTER_EVENT : !!S.inEvent[p.id]);
+  const rosterOf = (p) => (rosterGroup(p) ? linked(p) : null);
   // named, but the name isn't one roster player, or that player's team never played in this face's games
-  const needsCheck = (p) => !!p.name && !isHidden(p) && (!linked(p) || ((p.teams || []).length > 0 && !p.teams.includes(linked(p).team)));
+  const needsCheck = (p) => !!p.name && !isHidden(p) && rosterGroup(p) && (!linked(p) || ((p.teams || []).length > 0 && !p.teams.includes(linked(p).team)));
   // A typed name → the roster's name for that player when it's clearly one player.
   function canonicalName(typed, p) {
     const t = typed.trim(), lt = t.toLowerCase();
@@ -168,6 +175,43 @@
   // A game is the folder without its "FIRST HALF"/"SECOND HALF" part, so both halves count as one.
   const WEEK_RE = /\b(?:week|day)\s*(\d+)/i, HALF_RE = /^(first|second)\s+half$/i;
   const clean = (s) => s.replace(/^\s*\d+\.\s*/, '').trim();
+  // Community sessions have no week, only a date in the folder name: "WNF 9 DEC 26", "JFF 29 July 2026",
+  // "@courtshutter JFF 18-11-2026", "@KVN_MEDIA 20261111 - …", "JFF Wednesday Oct 14 2026".
+  const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  const MON = '(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*';
+  const DATE_RES = [
+    [new RegExp(`\\b(\\d{1,2})[\\s-]+${MON}[\\s,-]+(\\d{4}|\\d{2})\\b`, 'i'), (m) => [m[3], MONTHS.indexOf(m[2].toLowerCase()) + 1, m[1]]],
+    [new RegExp(`\\b${MON}\\s+(\\d{1,2}),?\\s+(\\d{4})\\b`, 'i'), (m) => [m[3], MONTHS.indexOf(m[1].toLowerCase()) + 1, m[2]]],
+    [/\b(\d{1,2})[-.\/](\d{1,2})[-.\/](20\d{2})\b/, (m) => [m[3], m[2], m[1]]],
+    [/\b(20\d{2})(\d{2})(\d{2})\b/, (m) => [m[1], m[2], m[3]]],
+  ];
+  function dateIn(s) {
+    for (const [re, f] of DATE_RES) {
+      const m = s.match(re); if (!m) continue;
+      let [y, mo, d] = f(m).map(Number); if (y < 100) y += 2000;
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return { y, mo, d, text: m[0] };
+    }
+    return null;
+  }
+  const pad = (n) => String(n).padStart(2, '0');
+  const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const monthName = (ym) => { const [y, m] = ym.split('-'); return `${MONTHS[m - 1][0].toUpperCase()}${MONTHS[m - 1].slice(1)} ${y}`; };
+  // Events are read from folder names. An upload folder that names its event once ("OPEN SZN IV 2026 BY …")
+  // passes it to subfolders that don't ("@paulusarde/1. DAY 2/…"). Dated folders without one are community sessions.
+  const EVENTS = [
+    [/open\s*-?\s*szn|opnszn/i, 'Open SZN'],
+    [/\b8\s*v\s*8\b/i, '8v8 League'],
+    [/dev\s*-?\s*zone/i, 'Devzone'],
+    [/\b(wnf|tnf|community session|jff session)\b/i, 'Community sessions'],
+  ];
+  const EVENT_ORDER = ['Open SZN', '8v8 League', 'Devzone', 'Community sessions'];
+  function eventIn(f) {
+    for (const [re, name] of EVENTS) if (re.test(f)) {
+      const ed = name === 'Open SZN' && f.match(/open\s*-?\s*szn\s+([ivx]+)\b/i);
+      return ed ? `${name} ${ed[1].toUpperCase()}` : name;
+    }
+    return '';
+  }
   const FOLDERS = {};
   function folderInfo(f) {
     if (FOLDERS[f]) return FOLDERS[f];
@@ -177,12 +221,55 @@
     const gameParts = parts.filter((s, i) => !(i === parts.length - 1 && HALF_RE.test(s.trim())));
     // photographer: the @handles a folder name starts with ("@KVN_MEDIA 20261122 … @DM SPORT" → @KVN_MEDIA)
     const by = [...new Set(parts.flatMap((s) => { const t = s.trim().split(/\s+/), k = t.findIndex((x) => !x.startsWith('@')); return t.slice(0, k < 0 ? t.length : k); }))].join(' ');
+    const di = parts.findIndex((s) => dateIn(s)), dt = di >= 0 ? dateIn(parts[di]) : null;
+    const yr = f.match(/\b(20\d\d)\b/);
+    const base = { event: eventIn(f), year: dt ? dt.y : yr ? +yr[1] : 0, by };
+    if (wi < 0 && dt) {
+      // a session: one game per date folder; MEN/WOMEN subfolders stay apart, numbered batches ("1", "2") merge
+      const keep = parts.slice(0, di + 1).concat(parts.slice(di + 1).filter((s) => !/^\d+$/.test(s.trim()) && !HALF_RE.test(s.trim())));
+      const day = new Date(dt.y, dt.mo - 1, dt.d);
+      const name = parts[di].replace(dt.text, ' ').replace(/^(\s*@\S+)+/, ' ').replace(/@/g, '').replace(/\b(jff|session|community session|wednesday|thursday)\b/gi, ' ').replace(/[\[\]()]/g, ' ').replace(/\s+-\s*|\s+/g, ' ').trim();
+      const date = `${dt.y}-${pad(dt.mo)}-${pad(dt.d)}`;
+      const dayLabel = `${DAYS[day.getDay()]} ${dt.d} ${monthName(date.slice(0, 7)).slice(0, 3)}`;
+      const sub = keep.slice(di + 1).map(clean);
+      return (FOLDERS[f] = { ...base, event: base.event || 'Community sessions', week: 0, month: date.slice(0, 7), date,
+        game: keep.join('/'), label: [dayLabel, name, ...sub, by].filter(Boolean).join(' · '),
+        rest: [{ label: monthName(date.slice(0, 7)).split(' ')[0], sort: date.slice(0, 7), desc: true },
+          { label: [dayLabel, name].filter(Boolean).join(' · '), sort: date, desc: true },
+          ...(by ? [{ label: by }] : []), ...sub.map((x) => ({ label: x }))] });
+    }
     let rest = gameParts.slice(wi + 1).map(clean);
+    // what's left of the week folder's name once the week, event and @handles are gone ("1. DAY 1 FIELD 3" → "FIELD 3")
+    const extra = wi >= 0 ? clean(parts[wi]).replace(WEEK_RE, '').trim() : '';
+    const levels = wi >= 0
+      ? [{ label: `Week ${week}`, sort: week }, ...(by ? [{ label: by }] : []),
+        ...(extra && !/@|szn|\d{8}/i.test(extra) ? [{ label: extra }] : []), ...rest.map((x) => ({ label: x }))]
+      : gameParts.map((x) => ({ label: clean(x) }));
     if (!rest.length) rest = [clean(parts[wi] || parts[parts.length - 1]).replace(WEEK_RE, '').trim() || 'All'];
-    return (FOLDERS[f] = { week, game: gameParts.join('/'), label: rest.join(' › '), by });
+    return (FOLDERS[f] = { ...base, week, game: gameParts.join('/'), label: rest.join(' › '), rest: levels });
   }
-  const inWeek = (p) => !S.week || String(folderInfo(p.folder).week) === S.week;
-  const inGame = (p) => inWeek(p) && (!S.game || folderInfo(p.folder).game === S.game);
+  // Fill in event and year from the rest of the same upload, then build each folder's levels:
+  // year › event › week (or month › session date) › photographer › the folder's own subfolders.
+  function indexFolders(photos) {
+    const tops = {};
+    for (const f of new Set(photos.map((p) => p.folder))) {
+      const i = folderInfo(f), t = (tops[f.split('/')[0]] ||= { events: {}, years: {} });
+      if (i.event) t.events[i.event] = (t.events[i.event] || 0) + 1;
+      if (i.year) t.years[i.year] = (t.years[i.year] || 0) + 1;
+    }
+    const most = (o) => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    for (const [f, i] of Object.entries(FOLDERS)) {
+      const t = tops[f.split('/')[0]]; if (!t) continue;
+      if (!i.event) i.event = most(t.events) || 'Other';
+      // "OPNSZN 2026" in an upload that also says "OPEN SZN IV" is the same event
+      if (/^Open SZN$/.test(i.event)) i.event = Object.keys(t.events).find((e) => e.startsWith('Open SZN ')) || i.event;
+      if (!i.year) i.year = +most(t.years) || 0;
+      i.levels = [{ label: i.year ? String(i.year) : 'Undated', sort: i.year, desc: true },
+        { label: i.event, sort: EVENT_ORDER.indexOf(i.event.replace(/ [IVX]+$/, '')) }, ...i.rest];
+    }
+  }
+  const inFolder = (p) => { const l = folderInfo(p.folder).levels; return S.path.every((x, i) => l[i]?.label === x); };
+  const inGame = inFolder;
   const recomputePeople = (p) => { p.people = [...new Set(p.faces.map((f) => f.person).filter((g) => g != null))]; };
 
   // ─── GATE ───────────────────────────────────────────────
@@ -227,6 +314,10 @@
     S.num = Object.fromEntries(d.people.map((p, n) => [p.id, n + 1]));
     names.forEach((r) => { if (S.byId[r.group_id]) S.byId[r.group_id].name = r.name; });
     d.photos.forEach((p, i) => (p._i = i)); // row in the search fingerprints
+    indexFolders(d.photos);
+    // face groups seen in the roster's event (only those are checked against the roster)
+    S.inEvent = {};
+    d.photos.forEach((p) => { if (inRoster(p)) p.faces.forEach((f) => { if (f.person != null) S.inEvent[f.person] = true; }); });
     S.photoById = Object.fromEntries(d.photos.map((p) => [p.id, p]));
     fixes.forEach((r) => {
       const p = S.photoById[r.photo_id], f = p?.faces[r.face_idx];
@@ -289,19 +380,56 @@
     return { people, teams };
   }
 
+  // "december", "dec", "nov 2026" (not "may" alone: too common a word)
+  const MONTH_Q = /^(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may(?= 20)|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?: (20\d\d))?$/;
+  // event names as typed: "open szn", "open szn iv", "opnszn", "sessions", "wnf", "8v8", "devzone"
+  let EVENT_WORDS = null;
+  function eventWords() {
+    if (EVENT_WORDS) return EVENT_WORDS;
+    EVENT_WORDS = {};
+    for (const i of Object.values(FOLDERS)) {
+      const e = i.event, k = e.toLowerCase();
+      if (!e || e === 'Other') continue;
+      EVENT_WORDS[k] = e;
+      if (/^open szn/.test(k)) { EVENT_WORDS[k.replace(' ', '')] = e; EVENT_WORDS['opnszn'] = EVENT_WORDS['opnszn'] || e; }
+      if (e === 'Community sessions') ['community', 'session', 'sessions', 'community session'].forEach((w) => (EVENT_WORDS[w] = e));
+      if (e === '8v8 League') ['8v8', '8v8 league'].forEach((w) => (EVENT_WORDS[w] = e));
+    }
+    // "open szn" alone means the latest edition
+    const os = [...new Set(Object.values(EVENT_WORDS))].filter((e) => e.startsWith('Open SZN')).sort().pop();
+    if (os) { EVENT_WORDS['open szn'] ||= os; EVENT_WORDS['openszn'] ||= os; }
+    return EVENT_WORDS;
+  }
+  // words from folder names ("wnf", "gbk", "mens", "court"), so they filter by folder rather than go to AI
+  let FOLDER_WORDS = null;
+  function folderWords() {
+    if (FOLDER_WORDS) return FOLDER_WORDS;
+    FOLDER_WORDS = new Set();
+    Object.keys(FOLDERS).forEach((f) => f.toLowerCase().split(/[^\p{L}\p{N}]+/u).forEach((w) => {
+      if (w.length >= 3 && !/^\d+$/.test(w) && !STOP.has(w) && !TAG_WORDS[w] && !['documentation', 'half', 'first', 'second', 'game', 'match', 'photos', 'team'].includes(w)) FOLDER_WORDS.add(w);
+    }));
+    return FOLDER_WORDS;
+  }
   function parseQuery(text) {
     const words = text.toLowerCase().replace(/[^\p{L}\p{N}#\s-]/gu, ' ').split(/\s+/).filter(Boolean);
     const idx = nameIndex();
-    const q = { text, weeks: [], tags: [], people: [], teams: [], nums: [], used: [], rest: [], untagged: [] };
+    const q = { text, weeks: [], months: [], events: [], years: [], fwords: [], tags: [], people: [], teams: [], nums: [], used: [], rest: [], untagged: [] };
     for (let i = 0; i < words.length;) {
       let n = Math.min(4, words.length - i), m;
       for (; n >= 1; n--) {
         const ph = words.slice(i, i + n).join(' ');
         if ((m = ph.match(/^(?:week|wk|day) (\d+)$/)) || (n === 1 && (m = ph.match(/^w(?:eek)?(\d+)$/)))) { q.weeks.push(+m[1]); q.used.push(`Week ${m[1]}`); }
+        else if (n <= 2 && (m = ph.match(MONTH_Q))) {
+          const mo = pad(MONTHS.indexOf(m[1].slice(0, 3)) + 1); q.months.push(m[2] ? `${m[2]}-${mo}` : mo);
+          q.used.push(m[2] ? monthName(`${m[2]}-${mo}`) : monthName(`0-${mo}`).slice(0, -2));
+        }
+        else if (n === 1 && /^20\d\d$/.test(ph)) { q.years.push(+ph); q.used.push(ph); }
+        else if (eventWords()[ph]) { q.events.push(eventWords()[ph]); q.used.push(eventWords()[ph]); }
         else if (n === 1 && (m = ph.match(/^#(\d{1,2})$/))) { q.nums.push(m[1]); q.used.push(`#${m[1]}`); }
         else if (TAG_WORDS[ph]) { q.tags.push(TAG_WORDS[ph]); q.used.push(TAG_LABEL[TAG_WORDS[ph]]); }
         else if (idx.people[ph]) { q.people.push([...idx.people[ph]]); q.used.push(ph.replace(/\b\w/g, (c) => c.toUpperCase())); }
         else if (idx.teams[ph]) { const t = [...idx.teams[ph]][0]; q.teams.push(t); q.used.push(teamName(t)); }
+        else if (n === 1 && folderWords().has(ph)) { q.fwords.push(ph); q.used.push(`“${ph}” folders`); }
         else continue;
         break;
       }
@@ -321,12 +449,19 @@
   function queryMatch(q, p) {
     if (q.untagged.length) return false;
     if (q.weeks.length && !q.weeks.includes(folderInfo(p.folder).week)) return false;
+    if (q.years.length && !q.years.includes(folderInfo(p.folder).year)) return false;
+    if (q.events.length && !q.events.includes(folderInfo(p.folder).event)) return false;
+    if (q.fwords.length) { const f = p.folder.toLowerCase(); if (!q.fwords.every((w) => new RegExp(`(^|[^\\p{L}\\p{N}])${w}([^\\p{L}\\p{N}]|$)`, 'u').test(f))) return false; }
+    if (q.months.length) {
+      const mo = folderInfo(p.folder).month;
+      if (!mo || !q.months.every((x) => mo === x || mo.slice(5) === x)) return false;
+    }
     if (q.tags.some((t) => !(p.tags || []).includes(t))) return false;
     for (const keys of q.people) if (!p.people.some((id) => keys.includes(personKey(id)))) return false;
     for (const t of q.teams) {
-      if (!(S.data.games?.[p.folder] || []).includes(t) && !p.people.some((id) => linked(S.byId[id])?.team === t)) return false;
+      if (!(S.data.games?.[p.folder] || []).includes(t) && !(inRoster(p) && p.people.some((id) => linked(S.byId[id])?.team === t))) return false;
     }
-    for (const n of q.nums) if (!p.people.some((id) => linked(S.byId[id])?.number === n)) return false;
+    for (const n of q.nums) if (!inRoster(p) || !p.people.some((id) => linked(S.byId[id])?.number === n)) return false;
     return true;
   }
 
@@ -445,33 +580,34 @@
     $('#starOnly').textContent = `★ Shortlist (${Object.keys(S.star).length})`;
   }
 
+  // Folder browser: a breadcrumb (tap to go back up) and the next level's folders as chips.
+  // Levels with a single choice are opened automatically, so "2026" alone doesn't cost a tap.
   function renderGames() {
-    const weeks = {};
-    S.data.photos.forEach((p) => { const w = folderInfo(p.folder).week; weeks[w] = (weeks[w] || 0) + 1; });
-    const ws = Object.keys(weeks).map(Number).sort((a, b) => (a || 1e9) - (b || 1e9));
-    const wsel = $('#week');
-    wsel.innerHTML = `<option value="">All weeks (${S.data.photos.length})</option>` +
-      ws.map((w) => `<option value="${w}">${w ? `Week ${w}` : 'Other'} (${weeks[w]})</option>`).join('');
-    wsel.value = S.week;
-    wsel.onchange = () => { S.week = wsel.value; S.game = ''; renderGames(); renderTags(); renderPeople(); renderGrid(); };
-
-    // games of the chosen week, grouped by photographer
-    const games = {};
-    S.data.photos.filter(inWeek).forEach((p) => {
-      const i = folderInfo(p.folder);
-      (games[i.game] ||= { ...i, n: 0 }).n++;
-    });
-    const byWho = {};
-    Object.values(games).sort((a, b) => (a.week || 1e9) - (b.week || 1e9) || a.game.localeCompare(b.game, undefined, { numeric: true }))
-      .forEach((g) => (byWho[(S.week ? '' : `Week ${g.week || '?'} · `) + (g.by || 'Other')] ||= []).push(g));
-    const n = S.data.photos.filter(inWeek).length;
-    let html = `<option value="">All games (${n})</option>`;
-    for (const [who, gs] of Object.entries(byWho)) {
-      html += `<optgroup label="${esc(who)}">` +
-        gs.map((g) => `<option value="${esc(g.game)}">${esc(g.label)} (${g.n})</option>`).join('') + '</optgroup>';
-    }
-    const sel = $('#game'); sel.innerHTML = html; sel.value = S.game;
-    sel.onchange = () => { S.game = sel.value; renderTags(); renderPeople(); renderGrid(); };
+    const photos = S.data.photos, path = [...S.path];
+    const kids = (d) => {
+      const m = {};
+      photos.forEach((p) => {
+        const l = folderInfo(p.folder).levels;
+        if (!path.every((x, i) => l[i]?.label === x) || !l[d]) return;
+        (m[l[d].label] ||= { ...l[d], n: 0 }).n++;
+      });
+      return Object.values(m);
+    };
+    let ch = kids(path.length);
+    const auto = path.length;
+    while (ch.length === 1) { path.push(ch[0].label); ch = kids(path.length); }
+    const cmp = (a, b) => (a.sort != null && b.sort != null && a.sort !== b.sort
+      ? (a.desc ? (a.sort < b.sort ? 1 : -1) : (a.sort < b.sort ? -1 : 1))
+      : a.label.localeCompare(b.label, undefined, { numeric: true }));
+    ch.sort(cmp);
+    const n = photos.filter(inFolder).length;
+    const crumbs = [`<button class="crumb" data-d="0" ${path.length ? '' : 'aria-current="true"'}>📁 All photos</button>`]
+      .concat(path.map((x, i) => `<span class="sep" aria-hidden="true">›</span><button class="crumb${i >= auto ? ' auto' : ''}" data-d="${i + 1}" ${i === path.length - 1 ? 'aria-current="true"' : ''}>${esc(x)}</button>`));
+    $('#folders').innerHTML = `<div class="crumbs">${crumbs.join('')}<span class="n">${n}</span></div>` +
+      (ch.length ? `<div class="kids">${ch.map((c) => `<button class="chip" data-k="${esc(c.label)}">${esc(c.label)}<small>${c.n}</small></button>`).join('')}</div>` : '');
+    const go = (p) => { S.path = p; renderGames(); renderTags(); renderPeople(); renderGrid(); };
+    $('#folders').querySelectorAll('.crumb').forEach((b) => (b.onclick = () => go(path.slice(0, +b.dataset.d))));
+    $('#folders').querySelectorAll('.kids .chip').forEach((b) => (b.onclick = () => go([...path, b.dataset.k])));
   }
 
   function renderSort() {
@@ -519,7 +655,7 @@
   // Under a person card: the roster player it's named after, or the best suggestion to confirm.
   function whoLine(p) {
     if (p.name) {
-      const pl = BY_NAME[p.name.toLowerCase()];
+      const pl = rosterOf(p);
       return pl ? `<span class="who">#${esc(pl.number)} · ${esc(teamName(pl.team))}</span>` : '';
     }
     // same number on both teams of a game ties: show both and let the person pick
@@ -561,8 +697,8 @@
   S.fv = { filter: 'sugg', q: '', list: [], shown: 0 };
 
   function faceText(p) { // everything a search can match
-    const bits = [personLabel(p.id), `person ${S.num[p.id]}`, ...(p.teams || []).map(teamName)];
-    const named = linked(p);
+    const bits = [personLabel(p.id), `person ${S.num[p.id]}`, p.event || '', ...(p.teams || []).map(teamName)];
+    const named = rosterOf(p);
     [...(p.sugg || []).map((x) => PLAYERS[x.player]), named].filter(Boolean)
       .forEach((pl) => bits.push(pl.full_name, nick(pl), `#${pl.number}#`, teamName(pl.team)));
     return bits.join(' | ').toLowerCase();
@@ -574,6 +710,7 @@
     if (f === 'sugg' && !openSugg(p).length) return false;
     if (f === 'unnamed' && p.name) return false;
     if (f === 'named' && !p.name) return false;
+    if (S.path[1] && p.event && p.event !== S.path[1]) return false; // the event open in the folder browser
     const words = S.fv.q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return true;
     const t = faceText(p);
@@ -581,11 +718,12 @@
     return words.every((w) => (/^#?\d{1,2}$/.test(w) ? t.includes(`#${w.replace('#', '')}#`) : t.includes(w)));
   }
   function faceCardInner(p, urls) {
-    const sg = openSugg(p)[0], pl = linked(p);
+    const sg = openSugg(p)[0], pl = rosterOf(p);
     const sub = isHidden(p) ? '' : p.name ? (needsCheck(p) ? '⚠ check' : '') + (pl ? ` #${pl.number} · ${teamName(pl.team)}` : '') :
       sg ? `${nick(PLAYERS[sg.player])} #${PLAYERS[sg.player].number}?` : (p.teams || []).map(teamName).join(' / ');
+    const where = p.event && !S.path[1] && !rosterGroup(p) ? p.event : '';
     return `<span class="count">${p.count}</span><img src="${esc(urls[p.face] || '')}" alt="" loading="lazy">
-      <span class="nm ${p.name ? '' : 'anon'}">${esc(personLabel(p.id))}</span><span class="sub2 ${sg || needsCheck(p) ? 'gold' : ''}">${esc(sub)}</span>`;
+      <span class="nm ${p.name ? '' : 'anon'}">${esc(personLabel(p.id))}</span><span class="sub2 ${sg || needsCheck(p) ? 'gold' : ''}">${esc([sub, where].filter(Boolean).join(' · '))}</span>`;
   }
 
   function openFaces() {
@@ -830,6 +968,10 @@
 
   // Tappable roster players: suggestions for this face's group, then both teams of this game.
   function renderPicks(p, f) {
+    if (!inRoster(p)) { // outside the roster's event: any name, no team lists
+      $('#fixPicks').innerHTML = `<p class="hint">Not an ${esc(ROSTER_EVENT)} game, so no team lists here. Type any name: the same name on another face joins them.</p>`;
+      $('#fixPicks').hidden = false; return;
+    }
     const g = f.person != null ? S.byId[f.person] : null;
     const sugg = (g?.sugg || []).map((x) => PLAYERS[x.player]).filter(Boolean);
     const teams = (S.data.games?.[p.folder] || []).length ? S.data.games[p.folder] : g?.teams || [];
@@ -859,7 +1001,9 @@
     const m = t.match(/^person\s*(\d+)$/);
     if (m) return S.data.people.find((p) => S.num[p.id] === +m[1])?.id;
     const named = S.data.people.filter((p) => p.name && p.name.toLowerCase() === t);
-    return named.sort((a, b) => b.count - a.count)[0]?.id;
+    // names are per event: prefer this photo's event (another event's group is moved over on the next run)
+    const ev = S.fixing?.p ? folderInfo(S.fixing.p.folder).event : '';
+    return named.sort((a, b) => (b.event === ev) - (a.event === ev) || b.count - a.count)[0]?.id;
   }
 
   async function saveFix(gid) {
