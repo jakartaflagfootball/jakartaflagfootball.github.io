@@ -208,7 +208,8 @@
       .filter(s => s.competition === comp.name && s.is_final === 'True')
       .sort((a,b) => (parseInt(a.place)||99) - (parseInt(b.place)||99));
 
-    const compAwards = awards.filter(a => a.competition === comp.name);
+    // Team placings (Champion…Fourth Place) have no award name and show via Final Standings instead.
+    const compAwards = awards.filter(a => a.competition === comp.name && a.award);
 
     let html = `
       <div class="modal-title">${comp.name}</div>
