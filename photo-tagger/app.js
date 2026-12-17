@@ -472,7 +472,7 @@
       const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
       const id = S.data.search.model;
       [AI.tok, AI.model] = await Promise.all([T.AutoTokenizer.from_pretrained(id),
-        T.CLIPTextModelWithProjection.from_pretrained(id, { dtype: 'q8' })]);
+        T.CLIPTextModelWithProjection.from_pretrained(id, { dtype: S.data.search.dtype || 'q8' })]);
     }
     const { text_embeds: e } = await AI.model(AI.tok([text], { padding: true, truncation: true }));
     const v = Float32Array.from(e.data), n = Math.hypot(...v);
@@ -514,7 +514,7 @@
     const un = q.untagged.map((u) => `<span class="qt no" title="No faces named ${esc(u)} yet">${esc(u)}</span>`).join('');
     el.innerHTML = `<span>Showing</span>${q.used.map((u) => `<span class="qt">${esc(u)}</span>`).join('')}${un}${ai}` +
       (q.untagged.length ? `<span>${esc(q.untagged.join(', '))} ${q.untagged.length > 1 ? "aren't" : "isn't"} named on any face yet: name them under All faces.</span>` : '') +
-      (q.loading ? `<span>${q.slow && !AI.model ? 'Loading AI search, first time on this device only (about 65 MB)…' : 'Searching…'}</span>` : '') +
+      (q.loading ? `<span>${q.slow && !AI.model ? 'Loading AI search, first time on this device only (about 125 MB)…' : 'Searching…'}</span>` : '') +
       '<button type="button" id="clearSearch">Clear</button>';
     $('#clearSearch').onclick = () => { $('#q').value = ''; runSearch(''); };
   }
