@@ -396,7 +396,7 @@
         const on = !!S.star[c.dataset.id];
         c.classList.toggle('starred', on); c.querySelector('.star').setAttribute('aria-pressed', on);
         const p = S.photoById[c.dataset.id]; c.querySelector('.tags').innerHTML = cardTags(p);
-        if (c.classList.contains('bad') !== !!p.bad) syncBad(p);
+        if (+c.dataset.mark !== (p.mark || 0)) syncMark(p);
       });
     } catch (e) { console.warn(e); }
   }
@@ -436,29 +436,41 @@
   // ─── LABELS ─────────────────────────────────────────────
   // p.auto = tags from run.py; p.labels = what designers set ({label: {on, by}}); p.tags = both together.
   const LB = { saving: 0, used: {} };
-  const BAD = '~bad', MARK_DOWN = 25; // a designer marked the photo down; stored as a label nobody can type
-  const handLabels = (p) => Object.keys(p.labels || {}).filter((t) => t !== BAD && p.labels[t].on);
-  const score = (p, k) => (p.bad ? Math.max(0, p.scores[k] - MARK_DOWN) : p.scores[k]);
+  // Extra points for everyone, up or down; stored as labels nobody can type. At most one per photo.
+  const BAD = '~bad', GOOD = '~good', POSTED = '~posted', MARK = 25, INSTA = 'Instagram'; // run on the Mac: photos JFF already posted
+  const handLabels = (p) => Object.keys(p.labels || {}).filter((t) => t[0] !== '~' && p.labels[t].on);
+  const points = (p, k) => p.scores[k] + (p.mark || 0) * MARK;                 // for sorting
+  let hidePosted = false; try { hidePosted = localStorage.getItem('pt-hide-posted') === '1'; } catch {}
+  const unposted = (p) => !(hidePosted && p.posted);                            // "Hide already posted"
+  const score = (p, k) => Math.min(100, Math.max(0, points(p, k)));             // for showing
+  const signed = (m) => `${m > 0 ? '+' : '−'}${MARK}`;
   function mixTags(p) {
     p.auto ||= p.tags || [];
     const l = p.labels || {};
     p.tags = [...p.auto.filter((t) => !l[t] || l[t].on), ...handLabels(p).filter((t) => !p.auto.includes(t))];
-    const was = !!p.bad; p.bad = !!l[BAD]?.on;
-    if (was !== p.bad) pickBest(p.burst);
+    p.posted = !!l[POSTED]?.on;
+    const was = p.mark || 0; p.mark = l[BAD]?.on ? -1 : l[GOOD]?.on ? 1 : 0;
+    if (was !== p.mark) pickBest(p.burst);
   }
   // Best frame of a burst: run.py's choice, unless it is marked down and another frame now scores higher.
   function pickBest(burst) {
     S.bursts ||= S.everyPhoto.reduce((m, p) => { const l = m.get(p.burst); l ? l.push(p) : m.set(p.burst, [p]); return m; }, new Map());
     const ps = S.bursts.get(burst) || [];
     ps.forEach((p) => (p.first ??= !!p.best_in_burst)); // run.py's own choice
-    const best = ps.reduce((a, b) => { const d = (!!a.off - !!b.off) || score(b, 'overall') - score(a, 'overall') || b.first - a.first; return d > 0 ? b : a; });
+    const best = ps.reduce((a, b) => { const d = (!!a.off - !!b.off) || points(b, 'overall') - points(a, 'overall') || b.first - a.first; return d > 0 ? b : a; });
     ps.forEach((p) => (p.best_in_burst = p === best));
   }
-  async function toggleBad(p) {
-    if (!(await setLabel(p, BAD, !p.bad))) return;
-    toast(p.bad ? `Marked down: −${MARK_DOWN} for everyone` : 'Mark-down removed');
+  const markBy = (p) => p.labels?.[p.mark < 0 ? BAD : GOOD]?.by || 'a designer';
+  async function setMark(p, m) { // tapping the mark it already has takes it off
+    const now = p.mark === m ? 0 : m, old = p.mark;
+    if (old && !(await setLabel(p, old < 0 ? BAD : GOOD, false))) return;
+    if (now && !(await setLabel(p, now < 0 ? BAD : GOOD, true))) return;
+    toast(now ? `${signed(now)} points for everyone` : 'Extra points removed');
   }
-  const badTitle = (p) => p.bad ? `Marked down by ${p.labels[BAD].by || 'a designer'}. Tap to undo` : `Bad photo? Take ${MARK_DOWN} off its score for everyone`;
+  const markUp = (p) => setMark(p, 1), markDown = (p) => setMark(p, -1);
+  const markText = (p) => markBy(p) === INSTA ? `${signed(p.mark)}: used on JFF's Instagram` : `${signed(p.mark)} by ${markBy(p)}`;
+  const markTitle = (p, m) => p.mark === m ? `${markText(p)}. Tap to undo` : m > 0 ? `Great photo? Add ${MARK} points for everyone` : `Bad photo? Take off ${MARK} points for everyone`;
+  const markBtn = (p, m) => `<button type="button" data-act="${m > 0 ? 'up' : 'down'}" aria-pressed="${p.mark === m}" title="${esc(markTitle(p, m))}" aria-label="${m > 0 ? 'Add' : 'Take off'} ${MARK} points">${signed(m)}</button>`;
   function countLabels() {
     LB.used = {};
     S.everyPhoto.forEach((p) => { if (p.labels) handLabels(p).forEach((t) => (LB.used[t] = (LB.used[t] || 0) + 1)); });
@@ -500,7 +512,7 @@
     const show = () => {
       mixTags(p); countLabels(); renderLabels(p, focus); renderTags();
       document.querySelectorAll(`.card[data-id="${CSS.escape(p.id)}"] .tags`).forEach((el) => (el.innerHTML = cardTags(p)));
-      if (t === BAD) syncBad(p);
+      if (t[0] === '~') syncMark(p);
     };
     mixTags(p); // keeps the computer's own tags in p.auto
     p.labels ||= {};
@@ -679,7 +691,7 @@
   // Shot-type chips (any number at once); counts are for the chosen week/game
   function renderTags() {
     const n = {};
-    S.data.photos.forEach((p) => { if (inGame(p)) (p.tags || []).forEach((t) => { if (!S.bestOnly || p.best_in_burst || p.labels?.[t]?.on) n[t] = (n[t] || 0) + 1; }); });
+    S.data.photos.forEach((p) => { if (inGame(p) && unposted(p)) (p.tags || []).forEach((t) => { if (!S.bestOnly || p.best_in_burst || p.labels?.[t]?.on) n[t] = (n[t] || 0) + 1; }); });
     // labels people added come after "With the ball", once in use
     const own = Object.keys(LB.used).filter((t) => !TAGS.some((x) => x?.[0] === t)).sort((a, b) => LB.used[b] - LB.used[a]).slice(0, 20);
     const all = [...TAGS.slice(0, 2), ...own.map((t) => [t, esc(labelName(t))]), ...TAGS.slice(2)];
@@ -702,7 +714,7 @@
     list = list.filter((p) => queryMatch(q, p));
     if (q.sim) {
       const best = list.reduce((m, p) => Math.max(m, q.sim[p._i]), -1);
-      list = list.filter((p) => q.sim[p._i] >= best - AI_GAP).sort((a, b) => !!a.bad - !!b.bad || q.sim[b._i] - q.sim[a._i]).slice(0, AI_MAX);
+      list = list.filter((p) => q.sim[p._i] >= best - AI_GAP).sort((a, b) => (a.mark < 0) - (b.mark < 0) || q.sim[b._i] - q.sim[a._i]).slice(0, AI_MAX);
       list.aiRanked = true;
     }
     return list;
@@ -920,6 +932,10 @@
   function closePicks() { $('#pk').hidden = true; pickNext = null; if (!$('#lb').classList.contains('open')) document.body.style.overflow = ''; $('#openPicks').focus(); }
   const cell = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
   const listText = (x) => x.items.map((i) => [i.path.replace(/[\t\r\n]/g, ' '), cell(i.note), i.url].join('\t')).join('\n');
+  $('#hidePosted').onclick = () => {
+    hidePosted = !hidePosted; try { localStorage.setItem('pt-hide-posted', hidePosted ? '1' : '0'); } catch {}
+    renderTags(); renderGrid();
+  };
   $('#openPicks').onclick = openPicks; $('#pkClose').onclick = closePicks;
   $('#pk').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePicks(); } else if (e.key.startsWith('Arrow')) e.stopPropagation(); });
   $('#pkBody').addEventListener('submit', (e) => { e.preventDefault(); addPost($('#pkName').value); });
@@ -1191,7 +1207,7 @@
   }
 
   function filtered() {
-    let list = S.data.photos.filter(inGame);
+    let list = S.data.photos.filter((p) => inGame(p) && unposted(p));
     if (S.starOnly) list = list.filter((p) => S.star[p.id]);
     if (S.person) list = list.filter((p) => p.people.some((id) => personKey(id) === S.person));
     else if (S.bestOnly && !S.starOnly) { // a frame someone labelled by hand always shows when looking for that label
@@ -1199,7 +1215,7 @@
       list = list.filter((p) => p.best_in_burst || (p.labels && handLabels(p).some((t) => want.has(t))));
     }
     list = applySearch(list);
-    return list.aiRanked ? list : [...list].sort((a, b) => score(b, S.sort) - score(a, S.sort));
+    return list.aiRanked ? list : [...list].sort((a, b) => points(b, S.sort) - points(a, S.sort));
   }
 
   function renderGrid() {
@@ -1210,6 +1226,8 @@
       tag.textContent = `${personLabel(g.id)} ✕`; tag.classList.add('show');
     } else tag.classList.remove('show');
     $('#bestOnly').setAttribute('aria-pressed', S.bestOnly);
+    const posted = S.data.photos.filter((p) => p.posted).length, hp = $('#hidePosted');
+    hp.hidden = !posted; hp.setAttribute('aria-pressed', hidePosted); hp.textContent = `Hide already posted (${posted})`;
     $('#bestOnly').style.opacity = S.person || S.starOnly ? 0.4 : 1;
     $('#starOnly').setAttribute('aria-pressed', S.starOnly);
     $('#countLabel').textContent = `${S.list.length} photos · ${S.list.aiRanked ? 'best AI match first' : `sorted by ${LABEL[S.sort].toLowerCase()}`}`;
@@ -1229,21 +1247,21 @@
 
   function cardTags(p) { // labels people added, then who is in it
     const names = [...new Map(p.people.filter((id) => !isHidden(S.byId[id])).map((id) => [personKey(id), id])).values()];
-    return (p.labels ? handLabels(p).map((t) => `<span class="tag lab">${esc(labelName(t))}</span>`).join('') : '')
+    return (p.posted ? '<span class="tag posted" title="Used on JFF\'s Instagram">Posted</span>' : '') + (p.labels ? handLabels(p).map((t) => `<span class="tag lab">${esc(labelName(t))}</span>`).join('') : '')
       + names.map((id) => `<span class="tag ${S.byId[id]?.name ? '' : 'anon'}">${esc(personLabel(id))}</span>`).join('');
   }
-  const badgeHtml = (p) => { const v = score(p, S.sort); return `<span class="badge" style="color:${color(v)}">${v}<small>${LABEL[S.sort]}${p.bad ? ` −${MARK_DOWN}` : ''}</small></span>`; };
+  const badgeHtml = (p) => { const v = score(p, S.sort); return `<span class="badge" style="color:${color(v)}">${v}<small>${LABEL[S.sort]}${p.mark ? ` ${signed(p.mark)}` : ''}</small></span>`; };
   const cardsOf = (id) => document.querySelectorAll(`.card[data-id="${CSS.escape(id)}"]`);
-  function syncBad(p) { // cards stay where they are until the next sort, so nothing jumps under the finger
+  function syncMark(p) { // cards stay where they are until the next sort, so nothing jumps under the finger
     cardsOf(p.id).forEach((c) => {
-      c.classList.toggle('bad', p.bad); c.querySelector('.badge').outerHTML = badgeHtml(p);
-      const b = c.querySelector('[data-act=bad]'); b.setAttribute('aria-pressed', p.bad); b.title = badTitle(p);
+      c.classList.toggle('bad', p.mark < 0); c.dataset.mark = p.mark; c.querySelector('.badge').outerHTML = badgeHtml(p);
+      [['up', 1], ['down', -1]].forEach(([a, m]) => { const b = c.querySelector(`[data-act=${a}]`); b.setAttribute('aria-pressed', p.mark === m); b.title = markTitle(p, m); });
     });
     if (S.list[S.idx] === p) { const a = document.activeElement?.id; renderSide(p); if (a) $('#' + a)?.focus(); }
   }
   function cardHtml(p, i) {
     const s = p.scores, on = !!S.star[p.id];
-    return `<div class="card ${on ? 'starred' : ''} ${p.bad ? 'bad' : ''}" data-id="${esc(p.id)}">
+    return `<div class="card ${on ? 'starred' : ''} ${p.mark < 0 ? 'bad' : ''}" data-id="${esc(p.id)}" data-mark="${p.mark || 0}">
       <button class="open" data-i="${i}" aria-label="${esc(p.name)}, ${LABEL[S.sort]} ${score(p, S.sort)}">
         <div class="thumb">
           <img src="${driveImg(p.id, GRID_PX)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
@@ -1259,7 +1277,7 @@
       <div class="cact">
         <button type="button" data-act="copy">Copy path</button>
         <button type="button" data-act="pick" aria-pressed="${isPicked(p.id)}">${isPicked(p.id) ? '✓ Picked' : '+ Pick'}</button>
-        <button type="button" data-act="bad" aria-pressed="${!!p.bad}" title="${esc(badTitle(p))}" aria-label="Mark down by ${MARK_DOWN}">−${MARK_DOWN}</button>
+        ${markBtn(p, -1)}${markBtn(p, 1)}
       </div>
       <button class="star" data-star="${esc(p.id)}" aria-pressed="${on}" aria-label="${on ? 'Remove from' : 'Add to'} shortlist">★</button>
     </div>`;
@@ -1316,7 +1334,7 @@
   function renderSide(p) {
     const s = p.scores, st = S.star[p.id];
     $('#side').innerHTML = `
-      <h2 style="color:${color(score(p, 'overall'))}">${score(p, 'overall')}<small>overall${p.bad ? ` (${s.overall} − ${MARK_DOWN})` : ''}</small></h2>
+      <h2 style="color:${color(score(p, 'overall'))}">${score(p, 'overall')}<small>overall${p.mark ? ` (${s.overall} ${p.mark > 0 ? '+' : '−'} ${MARK})` : ''}</small></h2>
       <div class="rows">${KEYS.slice(1).map(([k, l]) => `<div class="row"><span class="k">${l}</span><i><b style="--v:${s[k] / 100};--c:${color(s[k])}"></b></i><span class="v">${s[k]}</span></div>`).join('')}</div>
       <div class="file mono">${esc(p.folder)}/${esc(p.name)}${p.burst_size > 1 ? ` · burst of ${p.burst_size}${p.best_in_burst ? ' (best)' : ''}` : ''}</div>
       <div class="actions">
@@ -1326,9 +1344,10 @@
         <button class="btn" id="lbFaces">${plain ? 'Show faces' : 'Hide faces'}</button>
         <button class="btn" id="lbCopy">Copy path</button>
         <button class="btn gold" id="lbPick" aria-pressed="${isPicked(p.id)}">${isPicked(p.id) ? '✓ Picked' : '+ Pick for post'}</button>
-        <button class="btn bad" id="lbBad" aria-pressed="${!!p.bad}" title="${esc(badTitle(p))}">${p.bad ? `Undo −${MARK_DOWN}` : `Bad photo −${MARK_DOWN}`}</button>
+        <button class="btn bad" id="lbDown" aria-pressed="${p.mark < 0}" title="${esc(markTitle(p, -1))}">Bad photo ${signed(-1)}</button>
+        <button class="btn good" id="lbUp" aria-pressed="${p.mark > 0}" title="${esc(markTitle(p, 1))}">Great photo ${signed(1)}</button>
       </div>
-      ${p.bad ? `<div class="by">Marked down by ${esc(p.labels[BAD].by || 'a designer')}</div>` : ''}
+      ${p.mark ? `<div class="by">${esc(markText(p))}</div>` : ''}
       ${st ? `<div class="by">Shortlisted by ${esc(st.added_by)}</div>` : ''}
       <div class="labels" id="labels">${labelsHtml(p)}</div>
       <div class="actions"><button class="btn" id="prev">← Prev</button><button class="btn" id="next">Next →</button></div>
@@ -1339,7 +1358,8 @@
     $('#lbFaces').onclick = toggleFaces;
     $('#lbCopy').onclick = () => copyPath(p);
     $('#lbPick').onclick = () => togglePick(p);
-    $('#lbBad').onclick = () => toggleBad(p);
+    $('#lbDown').onclick = () => markDown(p);
+    $('#lbUp').onclick = () => markUp(p);
     $('#prev').onclick = () => openLb(Math.max(0, S.idx - 1));
     $('#next').onclick = () => openLb(Math.min(S.list.length - 1, S.idx + 1));
   }
@@ -1416,7 +1436,7 @@
   $('#grid').addEventListener('click', (e) => {
     const star = e.target.closest('.star'); if (star) return toggleStar(star.dataset.star);
     const act = e.target.closest('[data-act]');
-    if (act) { const p = S.photoById[act.closest('.card').dataset.id]; return { copy: copyPath, pick: togglePick, bad: toggleBad }[act.dataset.act](p); }
+    if (act) { const p = S.photoById[act.closest('.card').dataset.id]; return { copy: copyPath, pick: togglePick, up: markUp, down: markDown }[act.dataset.act](p); }
     const open = e.target.closest('.open'); if (open) openLb(+open.dataset.i);
   });
   $('#stage').addEventListener('click', (e) => { const b = e.target.closest('.box'); if (b) openFix(b); else if (S.fixing) closeFix(); else if (e.target.closest('img')) toggleFaces(); });

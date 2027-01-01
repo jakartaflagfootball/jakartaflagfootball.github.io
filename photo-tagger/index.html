@@ -257,6 +257,7 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .labels form{display:flex;gap:var(--s2);margin-top:var(--s3)}
 .labels input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font:500 14px "IBM Plex Sans";padding:7px 10px}
 .labels input:focus{outline:none;border-color:var(--accent)}
+.tag.posted{color:var(--ok);border-color:currentColor}
 .tag.lab{color:var(--gold);border-color:rgba(242,177,75,.45)}
 /* card buttons, mark-down */
 .cact{display:flex;gap:6px;padding:0 var(--s3) var(--s3)}
@@ -264,9 +265,10 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .cact button:hover{color:var(--ink);border-color:var(--muted)}
 .cact button:active{transform:scale(.95)}
 .cact button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.cact [data-act=bad]{flex:0 0 auto}
+.cact [data-act=up],.cact [data-act=down]{flex:0 0 auto}
 .cact [data-act=pick][aria-pressed=true]{border-color:var(--gold);color:var(--gold)}
-.cact [data-act=bad][aria-pressed=true],.btn.bad[aria-pressed=true]{border-color:var(--hard);color:var(--hard)}
+.cact [data-act=up][aria-pressed=true],.btn.good[aria-pressed=true]{border-color:var(--ok);color:var(--ok)}
+.cact [data-act=down][aria-pressed=true],.btn.bad[aria-pressed=true]{border-color:var(--hard);color:var(--hard)}
 .card.bad .thumb img{opacity:.4}
 /* picks */
 .pk{z-index:56}
@@ -357,6 +359,7 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       <button class="chip" id="bestOnly" aria-pressed="true" title="Hide near-duplicate frames from the same burst">Best of each burst</button>
       <button class="chip filter-tag" id="filterTag" aria-label="Clear person filter"></button>
       <button class="chip" id="dlAll" title="Download the full-quality originals of the photos shown">⤓ Download these</button>
+      <button class="chip" id="hidePosted" aria-pressed="false" title="Leave out photos JFF already used on Instagram" hidden>Hide already posted</button>
       <button class="chip" id="openPicks">Picks for a post</button>
       <button class="chip warn" id="openLinks" hidden>⚠ Check links</button>
       <span class="count-label" id="countLabel"></span>
@@ -426,6 +429,6 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <script src="../vote/config.js"></script>
 <script src="../vote/jff-auth.js"></script>
 <script src="../vote/roster.js"></script>
-<script src="app.js?v=plain1"></script>
+<script src="app.js?v=posted1"></script>
 </body>
 </html>
