@@ -1282,6 +1282,17 @@
     if (S.idx >= 0 && S.list[S.idx]?.id === id) renderSide(S.list[S.idx]);
   }
 
+  // Face boxes can be hidden to see the plain photo: tap the photo, the button, or press F. Remembered.
+  let plain = false; try { plain = localStorage.getItem('pt-plain') === '1'; } catch {}
+  function showFaces() {
+    $('#stage').classList.toggle('plain', plain);
+    const b = $('#lbFaces'); if (b) b.textContent = plain ? 'Show faces' : 'Hide faces';
+  }
+  function toggleFaces() {
+    plain = !plain; closeFix(); showFaces();
+    try { localStorage.setItem('pt-plain', plain ? '1' : '0'); } catch {}
+  }
+
   // ─── LIGHTBOX ───────────────────────────────────────────
   function openLb(i) {
     S.idx = i; const p = S.list[i]; if (!p) return;
@@ -1297,6 +1308,7 @@
     }).join('');
     $('#stage').innerHTML = `<img src="${driveImg(p.id, VIEW_PX)}" alt="${esc(p.name)}" referrerpolicy="no-referrer">${boxes}`;
     renderSide(p);
+    showFaces();
     $('#lb').classList.add('open'); document.body.style.overflow = 'hidden';
     $('#lbClose').focus();
   }
@@ -1311,6 +1323,7 @@
         <button class="btn gold" id="lbStar" aria-pressed="${!!st}">${st ? '★ Shortlisted' : '☆ Add to shortlist'}</button>
         <a class="btn primary" href="${driveDownload(p.id)}" rel="noopener">Download original</a>
         <a class="btn" href="${esc(p.drive_url)}" target="_blank" rel="noopener">Open in Drive</a>
+        <button class="btn" id="lbFaces">${plain ? 'Show faces' : 'Hide faces'}</button>
         <button class="btn" id="lbCopy">Copy path</button>
         <button class="btn gold" id="lbPick" aria-pressed="${isPicked(p.id)}">${isPicked(p.id) ? '✓ Picked' : '+ Pick for post'}</button>
         <button class="btn bad" id="lbBad" aria-pressed="${!!p.bad}" title="${esc(badTitle(p))}">${p.bad ? `Undo −${MARK_DOWN}` : `Bad photo −${MARK_DOWN}`}</button>
@@ -1319,10 +1332,11 @@
       ${st ? `<div class="by">Shortlisted by ${esc(st.added_by)}</div>` : ''}
       <div class="labels" id="labels">${labelsHtml(p)}</div>
       <div class="actions"><button class="btn" id="prev">← Prev</button><button class="btn" id="next">Next →</button></div>
-      <div class="legend">Tap a face box to fix who it is. <b>Faces</b> main players' faces clear and turned to the camera (counts most) · <b>Clarity</b> sharpness of the main player · <b>Action</b> live play ·
+      <div class="legend">Tap the photo to hide or show the face boxes. Tap a face box to fix who it is. <b>Faces</b> main players' faces clear and turned to the camera (counts most) · <b>Clarity</b> sharpness of the main player · <b>Action</b> live play ·
         <b>Framing</b> player size, placement, cut-offs · <b>Moment</b> emotion and celebration · <b>Look</b> overall appeal.
         Clarity, action, moment and look are ranked within each game (100 = best in that game).</div>`;
     $('#lbStar').onclick = () => toggleStar(p.id);
+    $('#lbFaces').onclick = toggleFaces;
     $('#lbCopy').onclick = () => copyPath(p);
     $('#lbPick').onclick = () => togglePick(p);
     $('#lbBad').onclick = () => toggleBad(p);
@@ -1405,7 +1419,7 @@
     if (act) { const p = S.photoById[act.closest('.card').dataset.id]; return { copy: copyPath, pick: togglePick, bad: toggleBad }[act.dataset.act](p); }
     const open = e.target.closest('.open'); if (open) openLb(+open.dataset.i);
   });
-  $('#stage').addEventListener('click', (e) => { const b = e.target.closest('.box'); if (b) openFix(b); });
+  $('#stage').addEventListener('click', (e) => { const b = e.target.closest('.box'); if (b) openFix(b); else if (S.fixing) closeFix(); else if (e.target.closest('img')) toggleFaces(); });
   $('#fixPicks').addEventListener('click', (e) => { const b = e.target.closest('.pl'); if (b) pickPlayer(PLAYERS[b.dataset.player]); });
   $('#fixSave').onclick = () => {
     const pl = BY_NAME[$('#fixInput').value.trim().toLowerCase()];
@@ -1458,6 +1472,7 @@
     if (!$('#fv').hidden && S.idx < 0) { if (e.key === 'Escape' && !e.target.matches('input')) closeFaces(); return; }
     if (S.idx < 0 || S.fixing || e.target.matches('input')) return;
     if (e.key === 'Escape') closeLb();
+    if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey) toggleFaces();
     if (e.key === 'ArrowLeft') openLb(Math.max(0, S.idx - 1));
     if (e.key === 'ArrowRight') openLb(Math.min(S.list.length - 1, S.idx + 1));
     if (e.key.toLowerCase() === 's') toggleStar(S.list[S.idx].id);
