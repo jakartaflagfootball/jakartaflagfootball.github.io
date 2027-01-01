@@ -257,6 +257,29 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .labels input{flex:1;min-width:0;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font:500 14px "IBM Plex Sans";padding:7px 10px}
 .labels input:focus{outline:none;border-color:var(--accent)}
 .tag.lab{color:var(--gold);border-color:rgba(242,177,75,.45)}
+/* card buttons, mark-down */
+.cact{display:flex;gap:6px;padding:0 var(--s3) var(--s3)}
+.cact button{all:unset;cursor:pointer;flex:1 1 auto;text-align:center;font:500 12px/1.3 "IBM Plex Sans";padding:7px 8px;border-radius:8px;border:1px solid var(--line);color:var(--muted);white-space:nowrap;transition:transform .3s var(--spring)}
+.cact button:hover{color:var(--ink);border-color:var(--muted)}
+.cact button:active{transform:scale(.95)}
+.cact button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.cact [data-act=bad]{flex:0 0 auto}
+.cact [data-act=pick][aria-pressed=true]{border-color:var(--gold);color:var(--gold)}
+.cact [data-act=bad][aria-pressed=true],.btn.bad[aria-pressed=true]{border-color:var(--hard);color:var(--hard)}
+.card.bad .thumb img{opacity:.4}
+/* picks */
+.pk{z-index:56}
+.pk-new{display:flex;gap:var(--s2)}
+.pk input{flex:1;min-width:0;width:100%;background:var(--surface);border:1px solid var(--line);border-radius:8px;color:var(--ink);font:500 14px "IBM Plex Sans";padding:8px 10px}
+.pk input:focus{outline:none;border-color:var(--accent)}
+.pk-posts{display:flex;flex-wrap:wrap;gap:6px;margin:var(--s3) 0 var(--s4)}
+.pk-posts small{opacity:.6;margin-left:4px}
+.pk li{flex-wrap:nowrap;align-items:flex-start}
+.pk li img{width:96px;height:64px;object-fit:cover;border-radius:8px;background:var(--raised);flex:none}
+.pk li>div{flex:1 1 auto;min-width:0}
+.pk li span{display:block}
+.pk li input{margin-top:var(--s2)}
+.pk .acts{display:flex;flex-wrap:wrap;gap:var(--s2);margin-bottom:var(--s3)}
 /* check links */
 .card[hidden],.chip[hidden]{display:none}
 .chip.warn{border-color:rgba(242,177,75,.5);color:var(--gold)}
@@ -333,6 +356,7 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
       <button class="chip" id="bestOnly" aria-pressed="true" title="Hide near-duplicate frames from the same burst">Best of each burst</button>
       <button class="chip filter-tag" id="filterTag" aria-label="Clear person filter"></button>
       <button class="chip" id="dlAll" title="Download the full-quality originals of the photos shown">⤓ Download these</button>
+      <button class="chip" id="openPicks">Picks for a post</button>
       <button class="chip warn" id="openLinks" hidden>⚠ Check links</button>
       <span class="count-label" id="countLabel"></span>
     </div>
@@ -359,6 +383,14 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   </div>
   <div class="fv-grid" id="fvGrid"></div>
   <div id="fvMore" aria-hidden="true"></div>
+</div>
+
+<div class="fv lk pk" id="pk" role="dialog" aria-modal="true" aria-label="Picks for a post" hidden>
+  <div class="fv-bar">
+    <button class="btn" id="pkClose">← Photos</button>
+    <h2>Picks for a post</h2>
+  </div>
+  <div class="lk-body" id="pkBody"></div>
 </div>
 
 <div class="fv lk" id="lk" role="dialog" aria-modal="true" aria-label="Check links" hidden>
@@ -393,6 +425,6 @@ select.pick:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 <script src="../vote/config.js"></script>
 <script src="../vote/jff-auth.js"></script>
 <script src="../vote/roster.js"></script>
-<script src="app.js?v=labels1"></script>
+<script src="app.js?v=picks1"></script>
 </body>
 </html>

@@ -7,7 +7,7 @@
 // Demo mode (no Supabase): open with ?demo=http://localhost:3010 while jff-photo-tagger/serve.py runs.
 (function () {
   const BUCKET = 'photo-tagger';
-  const PAGE = 120, PEOPLE_SHOWN = 40, REFRESH_MS = 30000;
+  const PAGE = 120, PEOPLE_SHOWN = 40, REFRESH_MS = 300000, RETURN_MS = 60000;
   // Preview sizes fetched from Drive. Full-resolution originals load only via "Download original".
   const GRID_PX = 480, VIEW_PX = 1280;
   const KEYS = [['overall', 'Overall'], ['faces', 'Faces'], ['clarity', 'Clarity'], ['action', 'Action'], ['framing', 'Framing'], ['moment', 'Moment'], ['look', 'Look']];
@@ -16,6 +16,8 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const color = (v) => (v >= 70 ? 'var(--ok)' : v >= 40 ? 'var(--gold)' : 'var(--hard)');
   const driveImg = (id, w) => `https://drive.google.com/thumbnail?id=${encodeURIComponent(id)}&sz=w${w}`;
+  // the original file, from the one address Google lets a web page read (the download link refuses)
+  const driveOriginal = (id) => `https://lh3.googleusercontent.com/d/${encodeURIComponent(id)}=s0`;
   const driveDownload = (id) => `https://drive.usercontent.google.com/download?id=${encodeURIComponent(id)}&export=download`;
 
   function toast(msg, kind) {
@@ -31,9 +33,9 @@
     return JSON.parse(text);
   }
 
-  async function cachedBytes(key, get) {
+  async function cachedBytes(key, get, store = 'pt-search') {
     let cache = null;
-    try { cache = await caches.open('pt-search'); const hit = await cache.match('/' + key); if (hit) return hit.arrayBuffer(); } catch {}
+    try { cache = await caches.open(store); const hit = await cache.match('/' + key); if (hit) return hit.arrayBuffer(); } catch {}
     const buf = await get();
     try {
       for (const k of await cache.keys()) await cache.delete(k); // only the current version is worth keeping
@@ -42,12 +44,31 @@
     return buf;
   }
 
+  // The photo list (6 MB) is kept by the browser and only downloaded again when run.py made a new one.
+  // getVersion reads a tiny file; without it (or without a cache) everything is downloaded as before.
+  async function cachedIndex(getVersion, getBlob) {
+    let v = '';
+    try { v = (await getVersion()).trim(); } catch (e) { console.warn('no version file', e); }
+    if (!/^[0-9a-f]{8,64}$/.test(v)) return gunzipJson(await getBlob());
+    const buf = await cachedBytes(`index-${v}`, async () => (await getBlob()).arrayBuffer(), 'pt-index');
+    return gunzipJson(new Blob([buf]));
+  }
+  const forgetCaches = async () => { // signing out leaves no photo or face data behind
+    try { localStorage.removeItem('pt-face-urls'); await Promise.all(['pt-index', 'pt-search'].map((c) => caches.delete(c))); } catch {}
+  };
+
   // ─── BACKENDS ───────────────────────────────────────────
   function onlineBackend() {
     const cfg = window.JFF_CONFIG;
     const sb = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY, { auth: JFFAuth.options() });
     const ok = ({ data, error }) => { if (error) throw error; return data; };
-    const faceCache = {};
+    // Signed face-picture addresses last 6 hours. Reusing them lets the browser reuse the pictures too.
+    const faceCache = {}, FACE_URL_MS = 6 * 3600e3;
+    let faceSaved = {};
+    try {
+      faceSaved = JSON.parse(localStorage.getItem('pt-face-urls')) || {};
+      for (const [p, [url, until]] of Object.entries(faceSaved)) { if (until > Date.now() + 1800e3) faceCache[p] = url; else delete faceSaved[p]; }
+    } catch { faceSaved = {}; }
     let user = null;
     const toUser = (u) => u && { id: u.id, email: u.email };
     const now = () => new Date().toISOString();
@@ -65,16 +86,20 @@
           onError: (e) => toast(e?.message || String(e), 'error'),
         });
       },
-      async signOut() { JFFAuth.signOutGoogle(); await sb.auth.signOut(); },
+      async signOut() { await forgetCaches(); JFFAuth.signOutGoogle(); await sb.auth.signOut(); },
       async allowed() { return !!ok(await sb.rpc('potw_is_media')); },
-      async results() { return gunzipJson(ok(await sb.storage.from(BUCKET).download('results.json.gz'))); },
+      async results() {
+        const file = async (f) => ok(await sb.storage.from(BUCKET).download(f));
+        return cachedIndex(async () => (await file('results.version')).text(), () => file('results.json.gz'));
+      },
       // search fingerprints: downloaded once per version, then kept by the browser
       async searchData(file) { return cachedBytes(file, async () => ok(await sb.storage.from(BUCKET).download(file)).arrayBuffer()); },
       async faceUrls(paths) {
         const need = [...new Set(paths)].filter((p) => p && !faceCache[p]);
         if (need.length) {
           const rows = ok(await sb.storage.from(BUCKET).createSignedUrls(need, 6 * 3600));
-          rows.forEach((r) => { if (r.signedUrl) faceCache[r.path] = r.signedUrl; });
+          rows.forEach((r) => { if (r.signedUrl) { faceCache[r.path] = r.signedUrl; faceSaved[r.path] = [r.signedUrl, Date.now() + FACE_URL_MS]; } });
+          try { localStorage.setItem('pt-face-urls', JSON.stringify(faceSaved)); } catch {}
         }
         return faceCache;
       },
@@ -115,7 +140,10 @@
       mountSignIn() {},
       async signOut() { toast('Demo mode has no sign-in'); },
       async allowed() { return true; },
-      async results() { const r = await fetch(base + '/data/results.json', { cache: 'no-store' }); if (!r.ok) throw new Error('Start jff-photo-tagger/serve.py first'); return r.json(); },
+      async results() {
+        const file = async (f) => { const r = await fetch(base + '/data/' + f, { cache: 'no-store' }); if (!r.ok) throw new Error('Start jff-photo-tagger/serve.py first'); return r; };
+        return cachedIndex(async () => (await file('results.version')).text(), async () => (await file('results.json')).blob());
+      },
       async faceUrls(paths) { return Object.fromEntries(paths.map((p) => [p, base + '/data/' + p])); },
       async searchData(file) { const r = await fetch(base + '/data/' + file); if (!r.ok) throw new Error('No search data; run analyze.py'); return r.arrayBuffer(); },
       async shortlist() { return load('shortlist', []); },
@@ -329,8 +357,9 @@
     $('#signOut')?.addEventListener('click', async () => { await api.signOut(); location.reload(); });
     renderAll();
     recheckLinks();
+    S.refreshed = Date.now();
     setInterval(refresh, REFRESH_MS);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (S.refreshed || 0) > RETURN_MS) refresh(); });
   }
 
   function prepare(names, fixes) {
@@ -357,6 +386,7 @@
 
   async function refresh() {
     if (document.hidden || !S.data) return;
+    S.refreshed = Date.now();
     try {
       const [star, labels] = await Promise.all([api.shortlist(), S.labels ? api.labels() : null]);
       setShortlist(star);
@@ -365,6 +395,8 @@
       document.querySelectorAll('.card').forEach((c) => {
         const on = !!S.star[c.dataset.id];
         c.classList.toggle('starred', on); c.querySelector('.star').setAttribute('aria-pressed', on);
+        const p = S.photoById[c.dataset.id]; c.querySelector('.tags').innerHTML = cardTags(p);
+        if (c.classList.contains('bad') !== !!p.bad) syncBad(p);
       });
     } catch (e) { console.warn(e); }
   }
@@ -404,12 +436,29 @@
   // ─── LABELS ─────────────────────────────────────────────
   // p.auto = tags from run.py; p.labels = what designers set ({label: {on, by}}); p.tags = both together.
   const LB = { saving: 0, used: {} };
-  const handLabels = (p) => Object.keys(p.labels || {}).filter((t) => p.labels[t].on);
+  const BAD = '~bad', MARK_DOWN = 25; // a designer marked the photo down; stored as a label nobody can type
+  const handLabels = (p) => Object.keys(p.labels || {}).filter((t) => t !== BAD && p.labels[t].on);
+  const score = (p, k) => (p.bad ? Math.max(0, p.scores[k] - MARK_DOWN) : p.scores[k]);
   function mixTags(p) {
     p.auto ||= p.tags || [];
     const l = p.labels || {};
-    p.tags = [...p.auto.filter((t) => !l[t] || l[t].on), ...Object.keys(l).filter((t) => l[t].on && !p.auto.includes(t))];
+    p.tags = [...p.auto.filter((t) => !l[t] || l[t].on), ...handLabels(p).filter((t) => !p.auto.includes(t))];
+    const was = !!p.bad; p.bad = !!l[BAD]?.on;
+    if (was !== p.bad) pickBest(p.burst);
   }
+  // Best frame of a burst: run.py's choice, unless it is marked down and another frame now scores higher.
+  function pickBest(burst) {
+    S.bursts ||= S.everyPhoto.reduce((m, p) => { const l = m.get(p.burst); l ? l.push(p) : m.set(p.burst, [p]); return m; }, new Map());
+    const ps = S.bursts.get(burst) || [];
+    ps.forEach((p) => (p.first ??= !!p.best_in_burst)); // run.py's own choice
+    const best = ps.reduce((a, b) => { const d = (!!a.off - !!b.off) || score(b, 'overall') - score(a, 'overall') || b.first - a.first; return d > 0 ? b : a; });
+    ps.forEach((p) => (p.best_in_burst = p === best));
+  }
+  async function toggleBad(p) {
+    if (!(await setLabel(p, BAD, !p.bad))) return;
+    toast(p.bad ? `Marked down: −${MARK_DOWN} for everyone` : 'Mark-down removed');
+  }
+  const badTitle = (p) => p.bad ? `Marked down by ${p.labels[BAD].by || 'a designer'}. Tap to undo` : `Bad photo? Take ${MARK_DOWN} off its score for everyone`;
   function countLabels() {
     LB.used = {};
     S.everyPhoto.forEach((p) => { if (p.labels) handLabels(p).forEach((t) => (LB.used[t] = (LB.used[t] || 0) + 1)); });
@@ -446,18 +495,21 @@
     if (focus) (focus === 'input' ? $('#labelInput') : [...el.querySelectorAll('[data-label]')].find((b) => b.dataset.label === focus))?.focus();
   }
   async function setLabel(p, t, on, focus) {
+    if (!S.labels) { toast('Labels aren\'t switched on yet', 'error'); return false; }
     const before = p.labels?.[t], auto = p.auto ? p.auto.includes(t) : p.tags.includes(t);
     const show = () => {
       mixTags(p); countLabels(); renderLabels(p, focus); renderTags();
       document.querySelectorAll(`.card[data-id="${CSS.escape(p.id)}"] .tags`).forEach((el) => (el.innerHTML = cardTags(p)));
+      if (t === BAD) syncBad(p);
     };
     mixTags(p); // keeps the computer's own tags in p.auto
     p.labels ||= {};
     if (on === auto) delete p.labels[t]; else p.labels[t] = { on, by: S.user.email };
     show(); LB.saving++;
     try { await api.setLabel(p.id, t, on === auto ? null : on); }
-    catch (e) { if (before) p.labels[t] = before; else delete p.labels[t]; show(); toast(e.message || 'Could not save the label', 'error'); }
-    LB.saving--;
+    catch (e) { if (before) p.labels[t] = before; else delete p.labels[t]; show(); toast(e.message || 'Could not save the label', 'error'); return false; }
+    finally { LB.saving--; }
+    return true;
   }
   $('#side').addEventListener('click', (e) => {
     const b = e.target.closest('[data-label]'), p = S.list[S.idx]; if (!b || !p) return;
@@ -575,15 +627,13 @@
   const AI = {};
   const canAI = () => !!S.data.search?.file;
   async function aiEmbed(text) {
-    if (!AI.model) {
-      const T = await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');
-      const id = S.data.search.model;
-      [AI.tok, AI.model] = await Promise.all([T.AutoTokenizer.from_pretrained(id),
-        T.CLIPTextModelWithProjection.from_pretrained(id, { dtype: S.data.search.dtype || 'q8' })]);
-    }
-    const { text_embeds: e } = await AI.model(AI.tok([text], { padding: true, truncation: true }));
-    const v = Float32Array.from(e.data), n = Math.hypot(...v);
-    return v.map((x) => x / n);
+    AI.worker ||= new Worker('ai-worker.js?v=1', { type: 'module' }); // off the page's own thread, so nothing freezes
+    return new Promise((done, fail) => {
+      const stop = () => { AI.worker?.terminate(); AI.worker = null; AI.model = false; };
+      AI.worker.onmessage = ({ data }) => { if (data.error) { stop(); fail(new Error(data.error)); } else { AI.model = true; if (data.text === text) done(data.v); } };
+      AI.worker.onerror = (e) => { stop(); fail(new Error(e.message || 'AI search worker failed')); };
+      AI.worker.postMessage({ text, model: S.data.search.model, dtype: S.data.search.dtype || 'q8' });
+    });
   }
   async function aiScores(text) {
     const [v, buf] = await Promise.all([aiEmbed(`a photo of ${text}`), AI.emb || api.searchData(S.data.search.file)]);
@@ -652,7 +702,7 @@
     list = list.filter((p) => queryMatch(q, p));
     if (q.sim) {
       const best = list.reduce((m, p) => Math.max(m, q.sim[p._i]), -1);
-      list = list.filter((p) => q.sim[p._i] >= best - AI_GAP).sort((a, b) => q.sim[b._i] - q.sim[a._i]).slice(0, AI_MAX);
+      list = list.filter((p) => q.sim[p._i] >= best - AI_GAP).sort((a, b) => !!a.bad - !!b.bad || q.sim[b._i] - q.sim[a._i]).slice(0, AI_MAX);
       list.aiRanked = true;
     }
     return list;
@@ -679,7 +729,7 @@
   $('#dlAll').onclick = downloadAll;
 
   // ─── RENDER ─────────────────────────────────────────────
-  function renderAll() { renderHeader(); renderGames(); renderSort(); renderTags(); renderPeople(); renderGrid(); renderLinks(); }
+  function renderAll() { renderHeader(); renderGames(); renderSort(); renderTags(); renderPeople(); renderGrid(); renderLinks(); savePicks(); }
 
   function renderHeader() {
     const d = S.data;
@@ -800,6 +850,132 @@
     if (!$('#fv').hidden) updateFaceCard(id);
     return true;
   }
+
+  // ─── COPY PATH, PICKS FOR A POST ────────────────────────
+  // Picks live in this browser only: {current, posts: [{name, items: [{id, path, url, note}]}]}.
+  const pathOf = (p) => `${p.folder}/${p.name}`;
+  async function copyText(text, msg) {
+    try { await navigator.clipboard.writeText(text); }
+    catch { // older browsers, or no clipboard permission
+      const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.append(t); t.select();
+      const okay = document.execCommand('copy'); t.remove();
+      if (!okay) { toast('Could not copy. Check the browser\'s clipboard permission.', 'error'); return; }
+    }
+    toast(msg);
+  }
+  const copyPath = (p) => copyText(pathOf(p), 'Path copied');
+
+  const PK = (() => { try { const d = JSON.parse(localStorage.getItem('pt-picks')); if (Array.isArray(d?.posts)) return d; } catch {} return { current: 0, posts: [] }; })();
+  let pickNext = null; // photo waiting for a post to be named
+  const post = () => PK.posts[PK.current];
+  const isPicked = (id) => !!post()?.items.some((x) => x.id === id);
+  function savePicks() {
+    try { localStorage.setItem('pt-picks', JSON.stringify(PK)); } catch { toast('This browser won\'t save picks (private window?)', 'error'); }
+    const b = $('#openPicks'); b.textContent = post() ? `Picks: ${post().name} (${post().items.length})` : 'Picks for a post';
+    document.querySelectorAll('.card').forEach((c) => {
+      const on = isPicked(c.dataset.id), x = c.querySelector('[data-act=pick]'); x.setAttribute('aria-pressed', on); x.textContent = on ? '✓ Picked' : '+ Pick';
+    });
+    const l = $('#lbPick'), p = S.list[S.idx]; if (l && p) { const on = isPicked(p.id); l.setAttribute('aria-pressed', on); l.textContent = on ? '✓ Picked' : '+ Pick for post'; }
+  }
+  // another tab of this browser changed the picks
+  addEventListener('storage', (e) => { if (e.key === 'pt-picks' && e.newValue) { try { Object.assign(PK, JSON.parse(e.newValue)); savePicksQuiet(); } catch {} } });
+  function savePicksQuiet() { if (S.data) { savePicks(); renderPicksPanel(); } }
+  function togglePick(p) {
+    if (!post()) { pickNext = p; openPicks(); return; }
+    const items = post().items, at = items.findIndex((x) => x.id === p.id);
+    if (at >= 0) {
+      if (items[at].note && !confirm('Remove this pick and its note?')) return;
+      items.splice(at, 1); toast(`Removed from ${post().name}`);
+    } else { items.push({ id: p.id, path: pathOf(p), url: p.drive_url, note: '' }); toast(`Added to ${post().name}`); }
+    savePicks();
+  }
+  function addPost(name) {
+    name = name.replace(/\s+/g, ' ').trim(); if (!name) return;
+    const at = PK.posts.findIndex((x) => x.name.toLowerCase() === name.toLowerCase());
+    PK.current = at >= 0 ? at : PK.posts.push({ name, items: [] }) - 1;
+    const p = pickNext; pickNext = null;
+    if (p && !isPicked(p.id)) togglePick(p); else savePicks();
+    renderPicksPanel();
+  }
+  function renderPicksPanel() {
+    if ($('#pk').hidden) return;
+    const cur = post(), busy = !!ZIP.busy;
+    $('#pkBody').innerHTML = `
+      ${pickNext ? '<p class="hint">Name the post first, then this photo is added to it.</p>' : ''}
+      <form class="pk-new" id="pkNew"><input id="pkName" maxlength="60" autocomplete="off" placeholder="New post, e.g. Sat 9 Jan Catch" aria-label="New post name"><button class="btn" type="submit">Add post</button></form>
+      ${PK.posts.length ? `<div class="pk-posts" role="group" aria-label="Posts">${PK.posts.map((x, i) => `<button class="chip" data-post="${i}" aria-pressed="${i === PK.current}">${esc(x.name)}<small>${x.items.length}</small></button>`).join('')}</div>` : ''}
+      ${cur ? `<ul>${cur.items.map((x, i) => `<li data-i="${i}">
+          <img src="${driveImg(x.id, 200)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+          <div><b>${esc(x.path.split('/').pop())}</b><span>${esc(x.path.split('/').slice(0, -1).join('/'))}</span>
+            <input data-note value="${esc(x.note)}" maxlength="300" placeholder="Note, e.g. crop tight on the flag" aria-label="Note for ${esc(x.path.split('/').pop())}"></div>
+          <button class="btn" data-drop aria-label="Remove ${esc(x.path.split('/').pop())}">Remove</button></li>`).join('')}</ul>
+        ${cur.items.length ? '' : '<p class="empty">No picks for this post yet. Tap “+ Pick” on a photo.</p>'}
+        <div class="acts">
+          <button class="btn primary" id="pkCopy" ${cur.items.length ? '' : 'disabled'}>Copy list</button>
+          <button class="btn" id="pkZip" ${cur.items.length && !busy ? '' : 'disabled'}>${busy ? esc(ZIP.busy) : 'Download picks'}</button>
+          <button class="btn" id="pkDel" ${busy ? 'disabled' : ''}>Delete post</button></div>
+        <p class="hint">Copy list gives three columns (path, note, Drive link) to paste into the content Sheet. Picks are saved in this browser only.</p>` : ''}`;
+  }
+  function openPicks() { $('#pk').hidden = false; document.body.style.overflow = 'hidden'; renderPicksPanel(); (post() ? $('#pkClose') : $('#pkName')).focus(); }
+  function closePicks() { $('#pk').hidden = true; pickNext = null; if (!$('#lb').classList.contains('open')) document.body.style.overflow = ''; $('#openPicks').focus(); }
+  const cell = (t) => String(t ?? '').replace(/\s+/g, ' ').trim();
+  const listText = (x) => x.items.map((i) => [i.path.replace(/[\t\r\n]/g, ' '), cell(i.note), i.url].join('\t')).join('\n');
+  $('#openPicks').onclick = openPicks; $('#pkClose').onclick = closePicks;
+  $('#pk').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); closePicks(); } else if (e.key.startsWith('Arrow')) e.stopPropagation(); });
+  $('#pkBody').addEventListener('submit', (e) => { e.preventDefault(); addPost($('#pkName').value); });
+  $('#pkBody').addEventListener('input', (e) => { if (e.target.matches('[data-note]')) { post().items[+e.target.closest('li').dataset.i].note = e.target.value; savePicks(); } });
+  $('#pkBody').addEventListener('click', (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.post) { PK.current = +b.dataset.post; savePicks(); renderPicksPanel(); }
+    else if ('drop' in b.dataset) { post().items.splice(+b.closest('li').dataset.i, 1); savePicks(); renderPicksPanel(); }
+    else if (b.id === 'pkCopy') copyText(listText(post()), `Copied ${post().items.length} pick${post().items.length === 1 ? '' : 's'}: paste into the Sheet`);
+    else if (b.id === 'pkZip') downloadPicks(post());
+    else if (b.id === 'pkDel' && confirm(`Delete “${post().name}” and its ${post().items.length} picks from this browser?`)) { PK.posts.splice(PK.current, 1); PK.current = Math.max(0, PK.posts.length - 1); savePicks(); renderPicksPanel(); }
+  });
+
+  // One zip per post, with a folder named after it. Photos are stored as they are (JPEGs don't shrink).
+  const ZIP = { busy: '' };
+  const CRC = Uint32Array.from({ length: 256 }, (_, n) => { for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1; return n >>> 0; });
+  const crc32 = (b) => { let c = ~0; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return ~c >>> 0; };
+  function makeZip(files) { // [{name, bytes}]
+    const parts = [], dir = [], d = new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1), date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    let at = 0;
+    const rec = (sig, n, fields) => { const v = new DataView(new ArrayBuffer(n)); v.setUint32(0, sig, true); let o = 4; for (const [size, x] of fields) { size === 2 ? v.setUint16(o, x, true) : v.setUint32(o, x, true); o += size; } return v.buffer; };
+    for (const f of files) {
+      const name = new TextEncoder().encode(f.name), n = f.bytes.length;
+      const common = [[2, 20], [2, 0x800], [2, 0], [2, time], [2, date], [4, crc32(f.bytes)], [4, n], [4, n], [2, name.length], [2, 0]];
+      parts.push(rec(0x04034b50, 30, common), name, f.bytes);
+      dir.push(rec(0x02014b50, 46, [[2, 20], ...common, [2, 0], [2, 0], [2, 0], [4, 0], [4, at]]), name);
+      at += 30 + name.length + n;
+    }
+    const size = dir.reduce((t, x) => t + (x.byteLength ?? x.length), 0);
+    return new Blob([...parts, ...dir, rec(0x06054b50, 22, [[2, 0], [2, 0], [2, files.length], [2, files.length], [4, size], [4, at], [2, 0]])], { type: 'application/zip' });
+  }
+  async function downloadPicks(x) {
+    if (ZIP.busy) return;
+    const safe = (t) => t.replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').replace(/^\.+|\.+$/g, '').trim() || 'picks';
+    const folder = safe(x.name), items = [...x.items], files = [], failed = [], used = new Set();
+    for (const [i, it] of items.entries()) {
+      ZIP.busy = `Getting ${i + 1} of ${items.length}…`; renderZip();
+      try {
+        const r = await fetch(driveOriginal(it.id), { credentials: 'omit', referrerPolicy: 'no-referrer' });
+        if (!r.ok || /text\/html/.test(r.headers.get('content-type') || '')) throw new Error(`Drive said ${r.status}`);
+        const base = safe(it.path.split('/').pop()), dot = base.lastIndexOf('.');
+        let name = base; for (let n = 2; used.has(name.toLowerCase()); n++) name = dot > 0 ? `${base.slice(0, dot)} (${n})${base.slice(dot)}` : `${base} (${n})`;
+        used.add(name.toLowerCase());
+        files.push({ name: `${folder}/${name}`, bytes: new Uint8Array(await r.arrayBuffer()) });
+      } catch (e) { console.warn(it.path, e); failed.push(it.path.split('/').pop()); }
+    }
+    if (files.length) {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(makeZip(files)); a.download = `${folder}.zip`; a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    }
+    ZIP.busy = ''; renderZip();
+    if (failed.length) toast(`${failed.length} of ${items.length} didn't download: ${failed.slice(0, 3).join(', ')}${failed.length > 3 ? '…' : ''}`, 'error');
+    else toast(`Downloaded ${folder}.zip`);
+  }
+  function renderZip() { const b = $('#pkZip'); if (b) { b.textContent = ZIP.busy || 'Download picks'; b.disabled = !!ZIP.busy; $('#pkDel').disabled = !!ZIP.busy; } }
 
   // ─── CHECK LINKS ────────────────────────────────────────
   // Pictures come straight from Google Drive. run.py (links.py) finds folders that stopped being shared;
@@ -1023,7 +1199,7 @@
       list = list.filter((p) => p.best_in_burst || (p.labels && handLabels(p).some((t) => want.has(t))));
     }
     list = applySearch(list);
-    return list.aiRanked ? list : [...list].sort((a, b) => b.scores[S.sort] - a.scores[S.sort]);
+    return list.aiRanked ? list : [...list].sort((a, b) => score(b, S.sort) - score(a, S.sort));
   }
 
   function renderGrid() {
@@ -1056,21 +1232,35 @@
     return (p.labels ? handLabels(p).map((t) => `<span class="tag lab">${esc(labelName(t))}</span>`).join('') : '')
       + names.map((id) => `<span class="tag ${S.byId[id]?.name ? '' : 'anon'}">${esc(personLabel(id))}</span>`).join('');
   }
+  const badgeHtml = (p) => { const v = score(p, S.sort); return `<span class="badge" style="color:${color(v)}">${v}<small>${LABEL[S.sort]}${p.bad ? ` −${MARK_DOWN}` : ''}</small></span>`; };
+  const cardsOf = (id) => document.querySelectorAll(`.card[data-id="${CSS.escape(id)}"]`);
+  function syncBad(p) { // cards stay where they are until the next sort, so nothing jumps under the finger
+    cardsOf(p.id).forEach((c) => {
+      c.classList.toggle('bad', p.bad); c.querySelector('.badge').outerHTML = badgeHtml(p);
+      const b = c.querySelector('[data-act=bad]'); b.setAttribute('aria-pressed', p.bad); b.title = badTitle(p);
+    });
+    if (S.list[S.idx] === p) { const a = document.activeElement?.id; renderSide(p); if (a) $('#' + a)?.focus(); }
+  }
   function cardHtml(p, i) {
     const s = p.scores, on = !!S.star[p.id];
-    return `<div class="card ${on ? 'starred' : ''}" data-id="${esc(p.id)}">
-      <button class="open" data-i="${i}" aria-label="${esc(p.name)}, ${LABEL[S.sort]} ${s[S.sort]}">
+    return `<div class="card ${on ? 'starred' : ''} ${p.bad ? 'bad' : ''}" data-id="${esc(p.id)}">
+      <button class="open" data-i="${i}" aria-label="${esc(p.name)}, ${LABEL[S.sort]} ${score(p, S.sort)}">
         <div class="thumb">
           <img src="${driveImg(p.id, GRID_PX)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
           <span class="pill rank">#${i + 1}</span>
           ${p.burst_size > 1 && !S.person ? `<span class="pill burst">${p.burst_size} frames</span>` : ''}
-          <span class="badge" style="color:${color(s[S.sort])}">${s[S.sort]}<small>${LABEL[S.sort]}</small></span>
+          ${badgeHtml(p)}
         </div>
         <div class="meta">
           <div class="bars">${KEYS.slice(1).map(([k, l]) => `<span class="bar" title="${l} ${s[k]}">${l}<i><b style="--v:${s[k] / 100};--c:${color(s[k])}"></b></i></span>`).join('')}</div>
           <div class="tags">${cardTags(p)}</div>
         </div>
       </button>
+      <div class="cact">
+        <button type="button" data-act="copy">Copy path</button>
+        <button type="button" data-act="pick" aria-pressed="${isPicked(p.id)}">${isPicked(p.id) ? '✓ Picked' : '+ Pick'}</button>
+        <button type="button" data-act="bad" aria-pressed="${!!p.bad}" title="${esc(badTitle(p))}" aria-label="Mark down by ${MARK_DOWN}">−${MARK_DOWN}</button>
+      </div>
       <button class="star" data-star="${esc(p.id)}" aria-pressed="${on}" aria-label="${on ? 'Remove from' : 'Add to'} shortlist">★</button>
     </div>`;
   }
@@ -1114,14 +1304,18 @@
   function renderSide(p) {
     const s = p.scores, st = S.star[p.id];
     $('#side').innerHTML = `
-      <h2 style="color:${color(s.overall)}">${s.overall}<small>overall</small></h2>
+      <h2 style="color:${color(score(p, 'overall'))}">${score(p, 'overall')}<small>overall${p.bad ? ` (${s.overall} − ${MARK_DOWN})` : ''}</small></h2>
       <div class="rows">${KEYS.slice(1).map(([k, l]) => `<div class="row"><span class="k">${l}</span><i><b style="--v:${s[k] / 100};--c:${color(s[k])}"></b></i><span class="v">${s[k]}</span></div>`).join('')}</div>
       <div class="file mono">${esc(p.folder)}/${esc(p.name)}${p.burst_size > 1 ? ` · burst of ${p.burst_size}${p.best_in_burst ? ' (best)' : ''}` : ''}</div>
       <div class="actions">
         <button class="btn gold" id="lbStar" aria-pressed="${!!st}">${st ? '★ Shortlisted' : '☆ Add to shortlist'}</button>
         <a class="btn primary" href="${driveDownload(p.id)}" rel="noopener">Download original</a>
         <a class="btn" href="${esc(p.drive_url)}" target="_blank" rel="noopener">Open in Drive</a>
+        <button class="btn" id="lbCopy">Copy path</button>
+        <button class="btn gold" id="lbPick" aria-pressed="${isPicked(p.id)}">${isPicked(p.id) ? '✓ Picked' : '+ Pick for post'}</button>
+        <button class="btn bad" id="lbBad" aria-pressed="${!!p.bad}" title="${esc(badTitle(p))}">${p.bad ? `Undo −${MARK_DOWN}` : `Bad photo −${MARK_DOWN}`}</button>
       </div>
+      ${p.bad ? `<div class="by">Marked down by ${esc(p.labels[BAD].by || 'a designer')}</div>` : ''}
       ${st ? `<div class="by">Shortlisted by ${esc(st.added_by)}</div>` : ''}
       <div class="labels" id="labels">${labelsHtml(p)}</div>
       <div class="actions"><button class="btn" id="prev">← Prev</button><button class="btn" id="next">Next →</button></div>
@@ -1129,6 +1323,9 @@
         <b>Framing</b> player size, placement, cut-offs · <b>Moment</b> emotion and celebration · <b>Look</b> overall appeal.
         Clarity, action, moment and look are ranked within each game (100 = best in that game).</div>`;
     $('#lbStar').onclick = () => toggleStar(p.id);
+    $('#lbCopy').onclick = () => copyPath(p);
+    $('#lbPick').onclick = () => togglePick(p);
+    $('#lbBad').onclick = () => toggleBad(p);
     $('#prev').onclick = () => openLb(Math.max(0, S.idx - 1));
     $('#next').onclick = () => openLb(Math.min(S.list.length - 1, S.idx + 1));
   }
@@ -1204,6 +1401,8 @@
   // ─── EVENTS ─────────────────────────────────────────────
   $('#grid').addEventListener('click', (e) => {
     const star = e.target.closest('.star'); if (star) return toggleStar(star.dataset.star);
+    const act = e.target.closest('[data-act]');
+    if (act) { const p = S.photoById[act.closest('.card').dataset.id]; return { copy: copyPath, pick: togglePick, bad: toggleBad }[act.dataset.act](p); }
     const open = e.target.closest('.open'); if (open) openLb(+open.dataset.i);
   });
   $('#stage').addEventListener('click', (e) => { const b = e.target.closest('.box'); if (b) openFix(b); });
@@ -1247,6 +1446,7 @@
   $('#starOnly').onclick = () => { S.starOnly = !S.starOnly; renderGrid(); };
   $('#filterTag').onclick = () => { S.person = null; renderPeople(); renderGrid(); };
   document.addEventListener('keydown', (e) => {
+    if (!$('#pk').hidden) { if (e.key === 'Escape') closePicks(); return; }
     if (S.fp && !e.target.matches('input')) { // face panel: arrows step, 1-2 pick a suggestion, Esc closes
       if (e.key === 'Escape') closeFace();
       if (e.key === 'ArrowRight') stepFace(1);
