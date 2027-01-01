@@ -10,7 +10,7 @@
   const PAGE = 120, PEOPLE_SHOWN = 40, REFRESH_MS = 30000;
   // Preview sizes fetched from Drive. Full-resolution originals load only via "Download original".
   const GRID_PX = 480, VIEW_PX = 1280;
-  const KEYS = [['overall', 'Overall'], ['clarity', 'Clarity'], ['action', 'Action'], ['framing', 'Framing'], ['moment', 'Moment'], ['look', 'Look']];
+  const KEYS = [['overall', 'Overall'], ['faces', 'Faces'], ['clarity', 'Clarity'], ['action', 'Action'], ['framing', 'Framing'], ['moment', 'Moment'], ['look', 'Look']];
   const LABEL = Object.fromEntries(KEYS);
   const $ = (s) => document.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -85,6 +85,17 @@
       },
       async names() { return ok(await sb.from('pt_names').select('group_id,name')); },
       async setName(gid, name) { ok(await sb.from('pt_names').upsert({ group_id: gid, name, updated_by: user.email, updated_at: now() })); },
+      async labels() { // 1,000 rows at a time is all Supabase hands out
+        const out = [];
+        for (let n = 0; ; n += 1000) {
+          const rows = ok(await sb.from('pt_labels').select('photo_id,label,is_on,added_by').order('photo_id').order('label').range(n, n + 999));
+          out.push(...rows); if (rows.length < 1000) return out;
+        }
+      },
+      async setLabel(photo_id, label, is_on) { // is_on null = back to what the computer says
+        if (is_on == null) ok(await sb.from('pt_labels').delete().eq('photo_id', photo_id).eq('label', label));
+        else ok(await sb.from('pt_labels').upsert({ photo_id, label, is_on, added_by: user.email, added_at: now() }));
+      },
       async fixes() { return ok(await sb.from('pt_face_fixes').select('photo_id,face_idx,group_id')); },
       async setFix(photoId, idx, gid) {
         ok(await sb.from('pt_face_fixes').upsert({ photo_id: photoId, face_idx: idx, group_id: gid, updated_by: user.email, updated_at: now() }));
@@ -115,6 +126,12 @@
       },
       async names() { return Object.entries(load('names', {})).map(([group_id, name]) => ({ group_id: +group_id, name })); },
       async setName(gid, name) { const n = load('names', {}); n[gid] = name; save('names', n); },
+      async labels() { return load('labels', []); },
+      async setLabel(photo_id, label, is_on) {
+        const l = load('labels', []).filter((r) => !(r.photo_id === photo_id && r.label === label));
+        if (is_on != null) l.push({ photo_id, label, is_on, added_by: user.email });
+        save('labels', l);
+      },
       async fixes() { return load('fixes', []); },
       async setFix(photo_id, face_idx, group_id) {
         const l = load('fixes', []).filter((r) => !(r.photo_id === photo_id && r.face_idx === face_idx));
@@ -296,9 +313,11 @@
     }
     $('#gate').innerHTML = '<h2>Loading photos…</h2>';
     try {
-      const [data, names, fixes, star] = await Promise.all([api.results(), api.names(), api.fixes(), api.shortlist()]);
+      const [data, names, fixes, star, labels] = await Promise.all([api.results(), api.names(), api.fixes(), api.shortlist(),
+        api.labels().catch((e) => { console.warn(e); return null; })]); // null: the labels table isn't set up yet
       S.data = data;
       prepare(names, fixes);
+      setLabels(labels);
       setShortlist(star);
     } catch (e) {
       console.error(e);
@@ -309,6 +328,7 @@
     if (!api.demo) $('#sub').innerHTML = `Signed in as <b>${esc(S.user.email)}</b> <button class="btn" id="signOut">Sign out</button>`;
     $('#signOut')?.addEventListener('click', async () => { await api.signOut(); location.reload(); });
     renderAll();
+    recheckLinks();
     setInterval(refresh, REFRESH_MS);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
   }
@@ -320,10 +340,12 @@
     names.forEach((r) => { if (S.byId[r.group_id]) S.byId[r.group_id].name = r.name; });
     d.photos.forEach((p, i) => (p._i = i)); // row in the search fingerprints
     indexFolders(d.photos);
+    S.everyPhoto = d.photos;
+    d.photos = d.photos.filter((p) => !p.off); // Drive link doesn't open: see Check links
     // face groups seen in the roster's event (only those are checked against the roster)
     S.inEvent = {};
     d.photos.forEach((p) => { if (inRoster(p)) p.faces.forEach((f) => { if (f.person != null) S.inEvent[f.person] = true; }); });
-    S.photoById = Object.fromEntries(d.photos.map((p) => [p.id, p]));
+    S.photoById = Object.fromEntries(S.everyPhoto.map((p) => [p.id, p]));
     fixes.forEach((r) => {
       const p = S.photoById[r.photo_id], f = p?.faces[r.face_idx];
       if (!f || (r.group_id != null && !S.byId[r.group_id])) return;
@@ -336,7 +358,9 @@
   async function refresh() {
     if (document.hidden || !S.data) return;
     try {
-      setShortlist(await api.shortlist());
+      const [star, labels] = await Promise.all([api.shortlist(), S.labels ? api.labels() : null]);
+      setShortlist(star);
+      if (labels && !LB.saving) { setLabels(labels); renderTags(); }
       $('#starOnly').textContent = `★ Shortlist (${Object.keys(S.star).length})`;
       document.querySelectorAll('.card').forEach((c) => {
         const on = !!S.star[c.dataset.id];
@@ -353,7 +377,11 @@
   const TAGS = [['catch', 'Catch'], ['ball', 'With the ball'], ['celebration', 'Celebration'], ['huddle', 'Huddle'],
     ['team', 'Team photo'], ['crowd', 'Sideline & crowd'], null,
     ['closeup', 'Close-up'], ['solo', 'Solo'], ['portrait', 'Portrait'], ['landscape', 'Landscape']];
-  const TAG_LABEL = Object.fromEntries(TAGS.filter(Boolean));
+  // Labels only people add; with the action tags above they are the quick buttons on each photo
+  const PLAYS = [['interception', 'Interception'], ['deflag', 'Deflag'], ['touchdown', 'Touchdown']];
+  const QUICK = ['catch', 'interception', 'deflag', 'touchdown', 'ball', 'celebration', 'huddle', 'team', 'crowd'];
+  const TAG_LABEL = Object.fromEntries([...TAGS.filter(Boolean), ...PLAYS]);
+  const labelName = (t) => TAG_LABEL[t] || t.charAt(0).toUpperCase() + t.slice(1);
   const TAG_WORDS = {
     catch: 'catch', catches: 'catch', catching: 'catch', caught: 'catch', reception: 'catch', receiver: 'catch',
     throw: 'ball', throws: 'ball', throwing: 'ball', pass: 'ball', passing: 'ball', qb: 'ball', quarterback: 'ball',
@@ -367,6 +395,80 @@
     portrait: 'portrait', vertical: 'portrait', story: 'portrait', stories: 'portrait',
     landscape: 'landscape', horizontal: 'landscape',
   };
+  const PLAY_WORDS = {
+    interception: 'interception', interceptions: 'interception', intercepted: 'interception', intercept: 'interception', 'pick six': 'interception',
+    deflag: 'deflag', deflags: 'deflag', deflagged: 'deflag', deflagging: 'deflag', 'flag pull': 'deflag', 'flag pulls': 'deflag', 'pulling flag': 'deflag',
+    touchdown: 'touchdown', touchdowns: 'touchdown', td: 'touchdown', tds: 'touchdown',
+  };
+
+  // ─── LABELS ─────────────────────────────────────────────
+  // p.auto = tags from run.py; p.labels = what designers set ({label: {on, by}}); p.tags = both together.
+  const LB = { saving: 0, used: {} };
+  const handLabels = (p) => Object.keys(p.labels || {}).filter((t) => p.labels[t].on);
+  function mixTags(p) {
+    p.auto ||= p.tags || [];
+    const l = p.labels || {};
+    p.tags = [...p.auto.filter((t) => !l[t] || l[t].on), ...Object.keys(l).filter((t) => l[t].on && !p.auto.includes(t))];
+  }
+  function countLabels() {
+    LB.used = {};
+    S.everyPhoto.forEach((p) => { if (p.labels) handLabels(p).forEach((t) => (LB.used[t] = (LB.used[t] || 0) + 1)); });
+  }
+  function setLabels(rows) {
+    S.labels = !!rows;
+    S.everyPhoto.forEach((p) => { if (p.labels) { delete p.labels; mixTags(p); } });
+    (rows || []).forEach((r) => { const p = S.photoById[r.photo_id]; if (p) (p.labels ||= {})[r.label] = { on: r.is_on, by: r.added_by }; });
+    S.everyPhoto.forEach((p) => { if (p.labels) mixTags(p); });
+    countLabels();
+  }
+  // What a typed word means as a label: a list of labels, any of which will do. Play words only count once
+  // somebody has used that label; until then they go to AI search.
+  function labelWord(ph) {
+    const out = [TAG_WORDS[ph], LB.used[PLAY_WORDS[ph]] && PLAY_WORDS[ph], LB.used[ph] && ph].filter((t) => typeof t === 'string');
+    return out.length ? [...new Set(out)] : null;
+  }
+  const cleanLabel = (t) => { const w = t.toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, ' ').trim().split(/\s+/).slice(0, 4).join(' ').slice(0, 40).trim(); return PLAY_WORDS[w] || (TAG_WORDS[w] !== 'ball' && TAG_WORDS[w]) || w; };
+
+  function labelsHtml(p) {
+    if (!S.labels) return '<p class="hint">Labels aren\'t switched on yet. They need a one-time setup in Supabase.</p>';
+    const own = Object.entries(LB.used).filter(([t]) => !TAG_LABEL[t]).sort((a, b) => b[1] - a[1]).map(([t]) => t);
+    const show = [...new Set([...QUICK, ...own.slice(0, 12), ...handLabels(p)])];
+    const by = [...new Set(handLabels(p).map((t) => p.labels[t].by).filter(Boolean))];
+    return `<h3>Labels</h3>
+      <div class="chips">${show.map((t) => `<button class="chip" type="button" data-label="${esc(t)}" aria-pressed="${p.tags.includes(t)}">${esc(labelName(t))}</button>`).join('')}</div>
+      <form id="labelForm"><input id="labelInput" list="labelList" maxlength="40" autocomplete="off" placeholder="Add your own label" aria-label="Add your own label">
+        <button class="btn" type="submit">Add</button><datalist id="labelList">${own.map((t) => `<option value="${esc(labelName(t))}">`).join('')}</datalist></form>
+      ${by.length ? `<div class="by">Labelled by ${esc(by.join(', '))}</div>` : ''}`;
+  }
+  function renderLabels(p, focus) {
+    const el = $('#labels'); if (!el || S.list[S.idx] !== p) return;
+    el.innerHTML = labelsHtml(p);
+    if (focus) (focus === 'input' ? $('#labelInput') : [...el.querySelectorAll('[data-label]')].find((b) => b.dataset.label === focus))?.focus();
+  }
+  async function setLabel(p, t, on, focus) {
+    const before = p.labels?.[t], auto = p.auto ? p.auto.includes(t) : p.tags.includes(t);
+    const show = () => {
+      mixTags(p); countLabels(); renderLabels(p, focus); renderTags();
+      document.querySelectorAll(`.card[data-id="${CSS.escape(p.id)}"] .tags`).forEach((el) => (el.innerHTML = cardTags(p)));
+    };
+    mixTags(p); // keeps the computer's own tags in p.auto
+    p.labels ||= {};
+    if (on === auto) delete p.labels[t]; else p.labels[t] = { on, by: S.user.email };
+    show(); LB.saving++;
+    try { await api.setLabel(p.id, t, on === auto ? null : on); }
+    catch (e) { if (before) p.labels[t] = before; else delete p.labels[t]; show(); toast(e.message || 'Could not save the label', 'error'); }
+    LB.saving--;
+  }
+  $('#side').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-label]'), p = S.list[S.idx]; if (!b || !p) return;
+    setLabel(p, b.dataset.label, !p.tags.includes(b.dataset.label), b.dataset.label);
+  });
+  $('#side').addEventListener('submit', (e) => {
+    e.preventDefault(); const p = S.list[S.idx], t = cleanLabel($('#labelInput').value);
+    if (!p || !t) return;
+    if (p.tags.includes(t)) { toast(`Already labelled ${labelName(t)}`); $('#labelInput').value = ''; return; }
+    setLabel(p, t, true, 'input');
+  });
   const STOP = new Set(['a', 'an', 'the', 'of', 'in', 'on', 'at', 'and', 'with', 'for', 'from', 'by', 'to', 'me', 'show', 'find',
     'photo', 'photos', 'picture', 'pictures', 'pic', 'pics', 'shot', 'shots', 'image', 'images', 'some', 'all', 'any',
     'best', 'good', 'nice', 'great', 'vs', 'versus', 'game', 'games', 'match', 'player', 'players']);
@@ -431,7 +533,7 @@
         else if (n === 1 && /^20\d\d$/.test(ph)) { q.years.push(+ph); q.used.push(ph); }
         else if (eventWords()[ph]) { q.events.push(eventWords()[ph]); q.used.push(eventWords()[ph]); }
         else if (n === 1 && (m = ph.match(/^#(\d{1,2})$/))) { q.nums.push(m[1]); q.used.push(`#${m[1]}`); }
-        else if (TAG_WORDS[ph]) { q.tags.push(TAG_WORDS[ph]); q.used.push(TAG_LABEL[TAG_WORDS[ph]]); }
+        else if (labelWord(ph)) { const l = labelWord(ph); q.tags.push(l); q.used.push(l.map(labelName).join(' or ')); }
         else if (idx.people[ph]) { q.people.push([...idx.people[ph]]); q.used.push(ph.replace(/\b\w/g, (c) => c.toUpperCase())); }
         else if (idx.teams[ph]) { const t = [...idx.teams[ph]][0]; q.teams.push(t); q.used.push(teamName(t)); }
         else if (n === 1 && folderWords().has(ph)) { q.fwords.push(ph); q.used.push(`“${ph}” folders`); }
@@ -461,7 +563,7 @@
       const mo = folderInfo(p.folder).month;
       if (!mo || !q.months.every((x) => mo === x || mo.slice(5) === x)) return false;
     }
-    if (q.tags.some((t) => !(p.tags || []).includes(t))) return false;
+    if (q.tags.some((any) => !any.some((t) => (p.tags || []).includes(t)))) return false;
     for (const keys of q.people) if (!p.people.some((id) => keys.includes(personKey(id)))) return false;
     for (const t of q.teams) {
       if (!(S.data.games?.[p.folder] || []).includes(t) && !(inRoster(p) && p.people.some((id) => linked(S.byId[id])?.team === t))) return false;
@@ -527,9 +629,12 @@
   // Shot-type chips (any number at once); counts are for the chosen week/game
   function renderTags() {
     const n = {};
-    S.data.photos.forEach((p) => { if (inGame(p) && (!S.bestOnly || p.best_in_burst)) (p.tags || []).forEach((t) => (n[t] = (n[t] || 0) + 1)); });
-    $('#tags').innerHTML = TAGS.map((t) => !t ? '<span class="sep"></span>'
-      : `<button class="chip" data-tag="${t[0]}" aria-pressed="${S.tags.has(t[0])}">${t[1]}<small>${n[t[0]] || 0}</small></button>`).join('');
+    S.data.photos.forEach((p) => { if (inGame(p)) (p.tags || []).forEach((t) => { if (!S.bestOnly || p.best_in_burst || p.labels?.[t]?.on) n[t] = (n[t] || 0) + 1; }); });
+    // labels people added come after "With the ball", once in use
+    const own = Object.keys(LB.used).filter((t) => !TAGS.some((x) => x?.[0] === t)).sort((a, b) => LB.used[b] - LB.used[a]).slice(0, 20);
+    const all = [...TAGS.slice(0, 2), ...own.map((t) => [t, esc(labelName(t))]), ...TAGS.slice(2)];
+    $('#tags').innerHTML = all.map((t) => !t ? '<span class="sep"></span>'
+      : `<button class="chip" data-tag="${esc(t[0])}" aria-pressed="${S.tags.has(t[0])}">${t[1]}<small>${n[t[0]] || 0}</small></button>`).join('');
   }
   $('#tags').onclick = (e) => {
     const b = e.target.closest('[data-tag]'); if (!b) return;
@@ -574,7 +679,7 @@
   $('#dlAll').onclick = downloadAll;
 
   // ─── RENDER ─────────────────────────────────────────────
-  function renderAll() { renderHeader(); renderGames(); renderSort(); renderTags(); renderPeople(); renderGrid(); }
+  function renderAll() { renderHeader(); renderGames(); renderSort(); renderTags(); renderPeople(); renderGrid(); renderLinks(); }
 
   function renderHeader() {
     const d = S.data;
@@ -695,6 +800,73 @@
     if (!$('#fv').hidden) updateFaceCard(id);
     return true;
   }
+
+  // ─── CHECK LINKS ────────────────────────────────────────
+  // Pictures come straight from Google Drive. run.py (links.py) finds folders that stopped being shared;
+  // their photos are hidden and listed here. Each visit re-tests them, so a folder that is shared again
+  // comes back without waiting for the next run. A photo that fails while browsing is listed too.
+  const driveFolder = (id) => `https://drive.google.com/drive/folders/${encodeURIComponent(id)}`;
+  const inPath = (p, path) => p.folder === path || p.folder.startsWith(path + '/');
+  const LK = { failed: new Set(), busy: false };
+  const loads = (id) => new Promise((done) => {
+    const im = new Image(), t = setTimeout(() => done(false), 15000);
+    im.referrerPolicy = 'no-referrer';
+    im.onload = () => { clearTimeout(t); done(true); }; im.onerror = () => { clearTimeout(t); done(false); };
+    im.src = `${driveImg(id, 100)}&t=${Date.now()}`;
+  });
+  function brokenFolders() {
+    return (S.data.links?.hidden || []).map((h) => ({ ...h, photos: S.everyPhoto.filter((p) => p.off && inPath(p, h.path)) })).filter((h) => h.photos.length);
+  }
+  // Test one photo from each game folder inside; show again the ones that open.
+  async function recheckLinks(only) {
+    if (LK.busy) return 0;
+    LK.busy = true; renderLinks();
+    let back = 0;
+    for (const h of brokenFolders().filter((x) => !only || x.path === only)) {
+      const games = Object.groupBy ? Object.groupBy(h.photos, (p) => p.folder) : h.photos.reduce((o, p) => ((o[p.folder] ||= []).push(p), o), {});
+      await Promise.all(Object.values(games).map(async (ps) => {
+        if (await loads(ps[Math.floor(Math.random() * ps.length)].id)) { ps.forEach((p) => delete p.off); back += ps.length; }
+      }));
+    }
+    for (const id of [...LK.failed]) if (await loads(id)) { LK.failed.delete(id); back++; }
+    LK.busy = false;
+    if (back) { S.data.photos = S.everyPhoto.filter((p) => !p.off && !LK.failed.has(p.id)); renderAll(); toast(back === 1 ? '1 photo is back' : `${back} photos are back`); }
+    renderLinks();
+    return back;
+  }
+  // A picture that fails while browsing: one more try, then hide it and list it.
+  $('#grid').addEventListener('error', (e) => {
+    const im = e.target, card = im.closest?.('.card'); if (!card || im.tagName !== 'IMG' || !navigator.onLine) return;
+    const id = card.dataset.id;
+    if (!im.dataset.again) { im.dataset.again = 1; setTimeout(() => { im.src = `${driveImg(id, GRID_PX)}&t=${Date.now()}`; }, 1500); return; }
+    card.hidden = true; LK.failed.add(id); renderLinks();
+  }, true);
+  function renderLinks() {
+    const l = S.data.links, broken = brokenFolders(), failed = [...LK.failed].map((id) => S.photoById[id]).filter(Boolean);
+    const todo = broken.length + (l?.bad || []).length + (failed.length ? 1 : 0), b = $('#openLinks');
+    b.hidden = !todo; b.textContent = `⚠ Check links (${todo})`;
+    if ($('#lk').hidden) return;
+    const n = (k, one, many = one + 's') => `${k.toLocaleString('en')} ${k === 1 ? one : many}`;
+    const where = (path) => { const i = folderInfo(S.everyPhoto.find((p) => inPath(p, path)).folder), weeks = [...new Set(S.everyPhoto.filter((p) => inPath(p, path)).map((p) => folderInfo(p.folder).week).filter(Boolean))].sort((a, b) => a - b); return [i.event, weeks.length ? `week ${weeks.join(', ')}` : ''].filter(Boolean).join(' · '); };
+    const open = (id) => id ? `<a class="btn" href="${driveFolder(id)}" target="_blank" rel="noopener">Open in Drive</a>` : '';
+    const row = (title, sub, acts) => `<li><div><b>${title}</b><span>${sub}</span></div><div class="acts">${acts}</div></li>`;
+    $('#lkAll').textContent = LK.busy ? 'Checking…' : 'Check again'; $('#lkAll').disabled = LK.busy;
+    $('#lkBody').innerHTML = `
+      ${todo ? '' : '<p class="empty">Every link works.</p>'}
+      ${broken.length ? `<h3>Hidden: these folders don't open any more</h3>
+        <p class="hint">The owner stopped sharing them, or moved or deleted them. Ask them to set the folder to “Anyone with the link”, then tap Check again. The photos come back on their own.</p>
+        <ul>${broken.map((h) => row(esc(h.path.split('/').pop()), `${n(h.photos.length, 'photo')} hidden · ${esc(where(h.path))}`, open(h.id))).join('')}</ul>` : ''}
+      ${failed.length ? `<h3>Didn't load just now</h3><p class="hint">These failed while you were browsing. It may only be a slow connection.</p>
+        <ul>${failed.slice(0, 50).map((p) => row(esc(p.name), esc(p.folder), `<a class="btn" href="${esc(p.drive_url)}" target="_blank" rel="noopener">Open in Drive</a>`)).join('')}</ul>${failed.length > 50 ? `<p class="hint">and ${failed.length - 50} more</p>` : ''}` : ''}
+      ${l?.bad?.length ? `<h3>Links that never gave any photos</h3><p class="hint">From the list of Drive links. They were already closed or empty, so nothing was added. They need a new or re-shared link, then a run on the media Mac.</p>
+        <ul>${l.bad.map((x) => row(esc(x.name || 'Name unknown'), x.why === 'empty' ? 'Opens, but the folder is empty' : `Doesn't open · <span class="mono">${esc(x.id.slice(0, 12))}…</span>`, open(x.id))).join('')}</ul>` : ''}
+      ${l?.checked ? `<p class="hint">${n(l.ok || 0, 'game folder')} open fine. Last full check: ${esc(new Date(l.checked).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }))}.</p>` : ''}`;
+  }
+  $('#openLinks').onclick = () => { $('#lk').hidden = false; document.body.style.overflow = 'hidden'; renderLinks(); $('#lkClose').focus(); };
+  const closeLinks = () => { $('#lk').hidden = true; document.body.style.overflow = ''; $('#openLinks').focus(); };
+  $('#lkClose').onclick = closeLinks;
+  $('#lk').addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLinks(); });
+  $('#lkAll').onclick = async () => { if (!(await recheckLinks())) toast('No change: they still don\'t open'); };
 
   // ─── ALL FACES ──────────────────────────────────────────
   const FV_PAGE = 150;
@@ -846,7 +1018,10 @@
     let list = S.data.photos.filter(inGame);
     if (S.starOnly) list = list.filter((p) => S.star[p.id]);
     if (S.person) list = list.filter((p) => p.people.some((id) => personKey(id) === S.person));
-    else if (S.bestOnly && !S.starOnly) list = list.filter((p) => p.best_in_burst);
+    else if (S.bestOnly && !S.starOnly) { // a frame someone labelled by hand always shows when looking for that label
+      const want = new Set([...S.tags, ...(S.q?.tags || []).flat()]);
+      list = list.filter((p) => p.best_in_burst || (p.labels && handLabels(p).some((t) => want.has(t))));
+    }
     list = applySearch(list);
     return list.aiRanked ? list : [...list].sort((a, b) => b.scores[S.sort] - a.scores[S.sort]);
   }
@@ -876,9 +1051,13 @@
   }
   new IntersectionObserver((es) => { if (es[0].isIntersecting && S.data) morePhotos(); }, { rootMargin: '1200px' }).observe($('#more'));
 
+  function cardTags(p) { // labels people added, then who is in it
+    const names = [...new Map(p.people.filter((id) => !isHidden(S.byId[id])).map((id) => [personKey(id), id])).values()];
+    return (p.labels ? handLabels(p).map((t) => `<span class="tag lab">${esc(labelName(t))}</span>`).join('') : '')
+      + names.map((id) => `<span class="tag ${S.byId[id]?.name ? '' : 'anon'}">${esc(personLabel(id))}</span>`).join('');
+  }
   function cardHtml(p, i) {
     const s = p.scores, on = !!S.star[p.id];
-    const names = [...new Map(p.people.filter((id) => !isHidden(S.byId[id])).map((id) => [personKey(id), id])).values()];
     return `<div class="card ${on ? 'starred' : ''}" data-id="${esc(p.id)}">
       <button class="open" data-i="${i}" aria-label="${esc(p.name)}, ${LABEL[S.sort]} ${s[S.sort]}">
         <div class="thumb">
@@ -889,7 +1068,7 @@
         </div>
         <div class="meta">
           <div class="bars">${KEYS.slice(1).map(([k, l]) => `<span class="bar" title="${l} ${s[k]}">${l}<i><b style="--v:${s[k] / 100};--c:${color(s[k])}"></b></i></span>`).join('')}</div>
-          <div class="tags">${names.map((id) => `<span class="tag ${S.byId[id]?.name ? '' : 'anon'}">${esc(personLabel(id))}</span>`).join('')}</div>
+          <div class="tags">${cardTags(p)}</div>
         </div>
       </button>
       <button class="star" data-star="${esc(p.id)}" aria-pressed="${on}" aria-label="${on ? 'Remove from' : 'Add to'} shortlist">★</button>
@@ -944,8 +1123,9 @@
         <a class="btn" href="${esc(p.drive_url)}" target="_blank" rel="noopener">Open in Drive</a>
       </div>
       ${st ? `<div class="by">Shortlisted by ${esc(st.added_by)}</div>` : ''}
+      <div class="labels" id="labels">${labelsHtml(p)}</div>
       <div class="actions"><button class="btn" id="prev">← Prev</button><button class="btn" id="next">Next →</button></div>
-      <div class="legend">Tap a face box to fix who it is. <b>Clarity</b> sharpness of the main player · <b>Action</b> live play ·
+      <div class="legend">Tap a face box to fix who it is. <b>Faces</b> main players' faces clear and turned to the camera (counts most) · <b>Clarity</b> sharpness of the main player · <b>Action</b> live play ·
         <b>Framing</b> player size, placement, cut-offs · <b>Moment</b> emotion and celebration · <b>Look</b> overall appeal.
         Clarity, action, moment and look are ranked within each game (100 = best in that game).</div>`;
     $('#lbStar').onclick = () => toggleStar(p.id);
