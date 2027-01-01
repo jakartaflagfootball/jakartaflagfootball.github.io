@@ -238,9 +238,14 @@
           { label: [dayLabel, name].filter(Boolean).join(' · '), sort: date, desc: true },
           ...(by ? [{ label: by }] : []), ...sub.map((x) => ({ label: x }))] });
     }
+    // halves and numbered batches inside a game ("FINAL MATCH/SECOND HALF/2") belong to that game
+    const inner = parts.slice(wi + 1).filter((s) => wi < 0 || !(HALF_RE.test(s.trim()) || /^\d+$/.test(s.trim())));
+    if (wi >= 0) gameParts.splice(wi + 1, Infinity, ...inner);
     let rest = gameParts.slice(wi + 1).map(clean);
     // what's left of the week folder's name once the week, event and @handles are gone ("1. DAY 1 FIELD 3" → "FIELD 3")
-    const extra = wi >= 0 ? clean(parts[wi]).replace(WEEK_RE, '').trim() : '';
+    // 8v8 weeks: "WEEK8 210626 JFF PLAYOFFS JIS" → "PLAYOFFS JIS", "WEEK3 100526 JFF 8V8 AT AIS" → "AIS"
+    let extra = wi >= 0 ? clean(parts[wi]).replace(WEEK_RE, '').trim() : '';
+    if (base.event === '8v8 League') extra = extra.replace(/\b(week\s*\d+|\d{6}|20\d\d|jff|8\s*v\s*8|at)\b/gi, ' ').replace(/\s+/g, ' ').trim();
     const levels = wi >= 0
       ? [{ label: `Week ${week}`, sort: week }, ...(by ? [{ label: by }] : []),
         ...(extra && !/@|szn|\d{8}/i.test(extra) ? [{ label: extra }] : []), ...rest.map((x) => ({ label: x }))]
