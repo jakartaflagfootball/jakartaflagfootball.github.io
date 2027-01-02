@@ -1351,7 +1351,7 @@
       ${st ? `<div class="by">Shortlisted by ${esc(st.added_by)}</div>` : ''}
       <div class="labels" id="labels">${labelsHtml(p)}</div>
       <div class="actions"><button class="btn" id="prev">← Prev</button><button class="btn" id="next">Next →</button></div>
-      <div class="legend">Tap the photo to hide or show the face boxes. Tap a face box to fix who it is. <b>Faces</b> main players' faces clear and turned to the camera (counts most) · <b>Clarity</b> sharpness of the main player · <b>Action</b> live play ·
+      <div class="legend">Tap the photo to hide or show the face boxes. Tap a face box to fix who it is. <b>Overall</b> mostly how much it looks like the photos JFF picks for Instagram; it learns from those and from your +25 and −25 marks · <b>Faces</b> main players' faces clear and turned to the camera · <b>Clarity</b> sharpness of the main player · <b>Action</b> live play ·
         <b>Framing</b> player size, placement, cut-offs · <b>Moment</b> emotion and celebration · <b>Look</b> overall appeal.
         Clarity, action, moment and look are ranked within each game (100 = best in that game).</div>`;
     $('#lbStar').onclick = () => toggleStar(p.id);
