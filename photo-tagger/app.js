@@ -1,5 +1,6 @@
 // JFF Photo Room: tagged, scored match photos for JFF designers and admins.
-// Data comes from jff-photo-tagger/run.py (on the media Mac), which uploads results.json.gz and face
+// Data comes from jff-photo-tagger/run.py (on the media Mac), which uploads one file per event, a small
+// list of years and events (events/index.json), and face
 // pictures to the private Supabase bucket "photo-tagger". Shortlist, names and face fixes are shared
 // tables (see jff-photo-tagger/supabase/photo-tagger.sql); access is limited by potw_is_media()
 // to JFF admins and the designer list on /vote/admin.html.
@@ -38,23 +39,18 @@
     try { cache = await caches.open(store); const hit = await cache.match('/' + key); if (hit) return hit.arrayBuffer(); } catch {}
     const buf = await get();
     try {
-      for (const k of await cache.keys()) await cache.delete(k); // only the current version is worth keeping
+      const same = (x) => x.replace(/^\//, '').replace(/-[0-9a-f]+\.\w+$/, '');  // the event without its version
+      for (const k of await cache.keys()) if (same(new URL(k.url).pathname) === same(key)) await cache.delete(k); // older versions of this event
       await cache.put('/' + key, new Response(buf.slice(0)));
     } catch {}
     return buf;
   }
 
-  // The photo list (6 MB) is kept by the browser and only downloaded again when run.py made a new one.
-  // getVersion reads a tiny file; without it (or without a cache) everything is downloaded as before.
-  async function cachedIndex(getVersion, getBlob) {
-    let v = '';
-    try { v = (await getVersion()).trim(); } catch (e) { console.warn('no version file', e); }
-    if (!/^[0-9a-f]{8,64}$/.test(v)) return gunzipJson(await getBlob());
-    const buf = await cachedBytes(`index-${v}`, async () => (await getBlob()).arrayBuffer(), 'pt-index');
-    return gunzipJson(new Blob([buf]));
-  }
+  // An event's photo list is kept by the browser; its file name changes whenever run.py made a new one.
+  const cachedEvent = async (file, get) => gunzipJson(new Blob([await cachedBytes(file, get, 'pt-events')]));
+  caches?.delete?.('pt-index').catch(() => {}); // the old all-events list
   const forgetCaches = async () => { // signing out leaves no photo or face data behind
-    try { localStorage.removeItem('pt-face-urls'); await Promise.all(['pt-index', 'pt-search'].map((c) => caches.delete(c))); } catch {}
+    try { localStorage.removeItem('pt-face-urls'); await Promise.all(['pt-events', 'pt-search'].map((c) => caches.delete(c))); } catch {}
   };
 
   // ─── BACKENDS ───────────────────────────────────────────
@@ -88,10 +84,8 @@
       },
       async signOut() { await forgetCaches(); JFFAuth.signOutGoogle(); await sb.auth.signOut(); },
       async allowed() { return !!ok(await sb.rpc('potw_is_media')); },
-      async results() {
-        const file = async (f) => ok(await sb.storage.from(BUCKET).download(f));
-        return cachedIndex(async () => (await file('results.version')).text(), () => file('results.json.gz'));
-      },
+      async index() { return JSON.parse(await ok(await sb.storage.from(BUCKET).download('events/index.json')).text()); },
+      async event(file) { return cachedEvent(file, async () => ok(await sb.storage.from(BUCKET).download(`${file}.gz`)).arrayBuffer()); },
       // search fingerprints: downloaded once per version, then kept by the browser
       async searchData(file) { return cachedBytes(file, async () => ok(await sb.storage.from(BUCKET).download(file)).arrayBuffer()); },
       async faceUrls(paths) {
@@ -140,10 +134,8 @@
       mountSignIn() {},
       async signOut() { toast('Demo mode has no sign-in'); },
       async allowed() { return true; },
-      async results() {
-        const file = async (f) => { const r = await fetch(base + '/data/' + f, { cache: 'no-store' }); if (!r.ok) throw new Error('Start jff-photo-tagger/serve.py first'); return r; };
-        return cachedIndex(async () => (await file('results.version')).text(), async () => (await file('results.json')).blob());
-      },
+      async index() { const r = await fetch(base + '/data/events/index.json', { cache: 'no-store' }); if (!r.ok) throw new Error('Run publish.py and start serve.py first'); return r.json(); },
+      async event(file) { return cachedEvent(file, async () => { const r = await fetch(`${base}/data/${file}`); if (!r.ok) throw new Error('This event has a newer version'); return r.arrayBuffer(); }); },
       async faceUrls(paths) { return Object.fromEntries(paths.map((p) => [p, base + '/data/' + p])); },
       async searchData(file) { const r = await fetch(base + '/data/' + file); if (!r.ok) throw new Error('No search data; run analyze.py'); return r.arrayBuffer(); },
       async shortlist() { return load('shortlist', []); },
@@ -252,12 +244,12 @@
   const EVENT_ORDER = ['Open SZN', '8v8 League', 'Devzone', 'Community sessions'];
   function eventIn(f) {
     for (const [re, name] of EVENTS) if (re.test(f)) {
-      const ed = name === 'Open SZN' && f.match(/open\s*-?\s*szn\s+([ivx]+)\b/i);
+      const ed = name === 'Open SZN' ? f.match(/open\s*-?\s*szn\s+([ivx]+)\b/i) : name === 'Devzone' && f.match(/dev\s*-?\s*zone\s+(\d)\b/i);
       return ed ? `${name} ${ed[1].toUpperCase()}` : name;
     }
     return '';
   }
-  const FOLDERS = {};
+  let FOLDERS = {};
   function folderInfo(f) {
     if (FOLDERS[f]) return FOLDERS[f];
     const parts = f.split('/');
@@ -298,24 +290,15 @@
     if (!rest.length) rest = [clean(parts[wi] || parts[parts.length - 1]).replace(WEEK_RE, '').trim() || 'All'];
     return (FOLDERS[f] = { ...base, week, game: gameParts.join('/'), label: rest.join(' › '), rest: levels });
   }
-  // Fill in event and year from the rest of the same upload, then build each folder's levels:
+  // Everything loaded belongs to one event and year (publish.py sorts that out); each folder's levels are
   // year › event › week (or month › session date) › photographer › the folder's own subfolders.
   function indexFolders(photos) {
-    const tops = {};
+    FOLDERS = {}; EVENT_WORDS = FOLDER_WORDS = null;
+    const { year, event } = S.data;
     for (const f of new Set(photos.map((p) => p.folder))) {
-      const i = folderInfo(f), t = (tops[f.split('/')[0]] ||= { events: {}, years: {} });
-      if (i.event) t.events[i.event] = (t.events[i.event] || 0) + 1;
-      if (i.year) t.years[i.year] = (t.years[i.year] || 0) + 1;
-    }
-    const most = (o) => Object.entries(o).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
-    for (const [f, i] of Object.entries(FOLDERS)) {
-      const t = tops[f.split('/')[0]]; if (!t) continue;
-      if (!i.event) i.event = most(t.events) || 'Other';
-      // "OPNSZN 2026" in an upload that also says "OPEN SZN IV" is the same event
-      if (/^Open SZN$/.test(i.event)) i.event = Object.keys(t.events).find((e) => e.startsWith('Open SZN ')) || i.event;
-      if (!i.year) i.year = +most(t.years) || 0;
-      i.levels = [{ label: i.year ? String(i.year) : 'Undated', sort: i.year, desc: true },
-        { label: i.event, sort: EVENT_ORDER.indexOf(i.event.replace(/ [IVX]+$/, '')) }, ...i.rest];
+      const i = folderInfo(f);
+      i.event = event; i.year = year;
+      i.levels = [{ label: String(year || 'Undated') }, { label: event }, ...i.rest];
     }
   }
   const inFolder = (p) => { const l = folderInfo(p.folder).levels; return S.path.every((x, i) => l[i]?.label === x); };
@@ -339,27 +322,84 @@
       $('#out').onclick = async () => { await api.signOut(); location.reload(); };
       return;
     }
-    $('#gate').innerHTML = '<h2>Loading photos…</h2>';
+    if (!api.demo) $('#sub').innerHTML = `Signed in as <b>${esc(S.user.email)}</b> <button class="btn" id="signOut">Sign out</button>`;
+    $('#signOut')?.addEventListener('click', async () => { await api.signOut(); location.reload(); });
+    addEventListener('hashchange', route);
+    await route();
+    setInterval(refresh, REFRESH_MS);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (S.refreshed || 0) > RETURN_MS) refresh(); });
+  }
+
+  // ─── EVENTS ─────────────────────────────────────────────
+  // The first page lists years and events; nothing else is loaded until one is opened. The address keeps
+  // the open event (#2026-open-szn-iv), so reload, back and shared links work.
+  const slugNow = () => decodeURIComponent(location.hash.slice(1));
+  const show = (id) => ['gate', 'home', 'app'].forEach((x) => ($('#' + x).hidden = x !== id));
+  const gate = (html) => { $('#gate').innerHTML = html; show('gate'); };
+  async function loadIndex() { S.index = await api.index(); S.indexAt = Date.now(); }
+  function closePanels() {
+    if ($('#lb').classList.contains('open')) closeLb();
+    if (S.fp) closeFace();
+    ['fv', 'pk', 'lk'].forEach((x) => ($('#' + x).hidden = true));
+    $('#fix').classList.remove('open'); S.fixing = null; document.body.style.overflow = '';
+  }
+  async function route() {
+    const slug = slugNow();
+    if (S.data && S.slug === slug) return;
+    closePanels();
+    S.data = null; S.slug = slug; $('#stats').innerHTML = '';
+    if (!S.index || Date.now() - S.indexAt > RETURN_MS) {
+      if (!S.index) gate('<h2>Loading…</h2>');
+      try { await loadIndex(); } catch (e) {
+        console.error(e);
+        if (!S.index) return gate(`<h2>Couldn't load photos</h2><p>${esc(e.message || e)}</p><p>If nothing has been uploaded yet, run <span class="mono">run.py</span> on the media Mac.</p>`);
+      }
+      if (S.slug !== slug) return;
+    }
+    const ev = S.index.events.find((e) => e.slug === slug);
+    if (!ev) { if (slug) history.replaceState(null, '', location.pathname + location.search); S.slug = ''; return renderHome(); }
+    await openEvent(ev);
+  }
+  async function openEvent(ev) {
+    gate(`<h2>${esc(ev.event)} ${ev.year || ''}</h2><p>Loading ${ev.photos.toLocaleString('en')} photos…</p>`);
+    const file = async () => {
+      try { return await api.event(ev.file); }
+      catch (e) { // a new run replaced it since the list was read
+        const was = ev.file; await loadIndex(); ev = S.index.events.find((x) => x.slug === ev.slug);
+        if (!ev || ev.file === was) throw e;
+        return api.event(ev.file);
+      }
+    };
     try {
-      const [data, names, fixes, star, labels] = await Promise.all([api.results(), api.names(), api.fixes(), api.shortlist(),
+      const [data, names, fixes, star, labels] = await Promise.all([file(), api.names(), api.fixes(), api.shortlist(),
         api.labels().catch((e) => { console.warn(e); return null; })]); // null: the labels table isn't set up yet
-      S.data = data;
+      if (S.slug !== ev.slug) return; // another event was opened meanwhile
+      Object.assign(S, { data, path: [], q: null, person: null, tags: new Set(), starOnly: false, allPeople: false, bursts: null, list: [], shown: 0, idx: -1, faces: {} });
+      S.data.links.bad = S.index.links.bad; S.data.links.checked = S.index.links.checked;
+      $('#q').value = ''; LK.failed.clear();
       prepare(names, fixes);
+      S.fv = { ...S.fv, filter: data.people.some((p) => openSugg(p).length) ? 'sugg' : 'all', q: '' }; $('#fvSearch').value = '';
       setLabels(labels);
       setShortlist(star);
     } catch (e) {
       console.error(e);
-      $('#gate').innerHTML = `<h2>Couldn't load photos</h2><p>${esc(e.message || e)}</p><p>If nothing has been uploaded yet, run <span class="mono">run.py</span> on the media Mac.</p>`;
+      if (S.slug === ev.slug) { S.data = null; gate(`<h2>Couldn't load this event</h2><p>${esc(e.message || e)}</p><a class="btn" href="#">← All events</a>`); }
       return;
     }
-    $('#gate').hidden = true; $('#app').hidden = false;
-    if (!api.demo) $('#sub').innerHTML = `Signed in as <b>${esc(S.user.email)}</b> <button class="btn" id="signOut">Sign out</button>`;
-    $('#signOut')?.addEventListener('click', async () => { await api.signOut(); location.reload(); });
-    renderAll();
+    show('app'); scrollTo(0, 0);
+    renderNote(); renderAll();
     recheckLinks();
     S.refreshed = Date.now();
-    setInterval(refresh, REFRESH_MS);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - (S.refreshed || 0) > RETURN_MS) refresh(); });
+  }
+  function renderHome() {
+    const years = [...new Set(S.index.events.map((e) => e.year))];
+    $('#home').innerHTML = S.index.events.length ? years.map((y) => `
+      <section aria-labelledby="y${y}"><h2 id="y${y}">${y || 'Undated'}</h2><div class="events">${S.index.events.filter((e) => e.year === y).map((e) => `
+        <a class="event" href="#${esc(e.slug)}">
+          ${e.cover ? `<img src="${driveImg(e.cover, GRID_PX * 1.5)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
+          <span class="event-text"><b>${esc(e.event)}</b><small>${e.photos.toLocaleString('en')} photos</small></span>
+        </a>`).join('')}</div></section>`).join('') : '<p class="empty">No photos yet.</p>';
+    show('home');
   }
 
   function prepare(names, fixes) {
@@ -382,13 +422,15 @@
     });
   }
 
-  function setShortlist(rows) { S.star = Object.fromEntries(rows.map((r) => [r.photo_id, r])); }
+  function setShortlist(rows) { S.star = Object.fromEntries(rows.filter((r) => S.photoById[r.photo_id]).map((r) => [r.photo_id, r])); } // this event's
 
   async function refresh() {
     if (document.hidden || !S.data) return;
+    const open = S.data;
     S.refreshed = Date.now();
     try {
       const [star, labels] = await Promise.all([api.shortlist(), S.labels ? api.labels() : null]);
+      if (S.data !== open) return;
       setShortlist(star);
       if (labels && !LB.saving) { setLabels(labels); renderTags(); }
       $('#starOnly').textContent = `★ Shortlist (${Object.keys(S.star).length})`;
@@ -558,17 +600,14 @@
   function eventWords() {
     if (EVENT_WORDS) return EVENT_WORDS;
     EVENT_WORDS = {};
-    for (const i of Object.values(FOLDERS)) {
-      const e = i.event, k = e.toLowerCase();
-      if (!e || e === 'Other') continue;
-      EVENT_WORDS[k] = e;
-      if (/^open szn/.test(k)) { EVENT_WORDS[k.replace(' ', '')] = e; EVENT_WORDS['opnszn'] = EVENT_WORDS['opnszn'] || e; }
-      if (e === 'Community sessions') ['community', 'session', 'sessions', 'community session'].forEach((w) => (EVENT_WORDS[w] = e));
-      if (e === '8v8 League') ['8v8', '8v8 league'].forEach((w) => (EVENT_WORDS[w] = e));
+    // newest first, so "open szn" or "devzone" alone means the latest one; the open event comes before that
+    for (const e of [S.data.event, ...S.index.events.map((x) => x.event)]) {
+      const base = e.replace(/ ([IVX]+|\d)$/, '').toLowerCase();
+      [e.toLowerCase(), base, base.replace(' ', '')].forEach((w) => (EVENT_WORDS[w] ||= e));
+      if (base === 'open szn') EVENT_WORDS.opnszn ||= e;
+      if (base === 'community sessions') ['community', 'session', 'sessions', 'community session'].forEach((w) => (EVENT_WORDS[w] = e));
+      if (base === '8v8 league') EVENT_WORDS['8v8'] = e;
     }
-    // "open szn" alone means the latest edition
-    const os = [...new Set(Object.values(EVENT_WORDS))].filter((e) => e.startsWith('Open SZN')).sort().pop();
-    if (os) { EVENT_WORDS['open szn'] ||= os; EVENT_WORDS['openszn'] ||= os; }
     return EVENT_WORDS;
   }
   // words from folder names ("wnf", "gbk", "mens", "court"), so they filter by folder rather than go to AI
@@ -648,9 +687,10 @@
     });
   }
   async function aiScores(text) {
-    const [v, buf] = await Promise.all([aiEmbed(`a photo of ${text}`), AI.emb || api.searchData(S.data.search.file)]);
-    AI.emb = buf;
-    const E = new Int8Array(buf), d = S.data.search.dim, sc = S.data.search.scale, out = new Float32Array(E.length / d);
+    const info = S.data.search;
+    const [v, buf] = await Promise.all([aiEmbed(`a photo of ${text}`), AI.file === info.file ? AI.emb : api.searchData(info.file)]);
+    AI.emb = buf; AI.file = info.file;
+    const E = new Int8Array(buf), d = info.dim, sc = info.scale, out = new Float32Array(E.length / d);
     for (let r = 0, o = 0; r < out.length; r++, o += d) {
       let s = 0;
       for (let k = 0; k < d; k++) s += E[o + k] * v[k];
@@ -669,7 +709,7 @@
       try { q.sim = await aiScores(q.ai); }
       catch (e) { console.error(e); q.failed = true; toast("AI search couldn't load. Check the connection and try again.", 'error'); }
       clearTimeout(slow); q.loading = false;
-      if (S.q !== q) return; // a newer search started meanwhile
+      if (S.q !== q || !S.data) return; // a newer search started meanwhile
     }
     renderNote(); renderTags(); renderGrid();
   }
@@ -680,8 +720,10 @@
     const ai = !q.ai ? '' : !canAI() || q.failed
       ? `<span class="qt no" title="Not understood">${esc(q.ai)}</span>`
       : `<span class="qt ai" title="AI search">✦ ${esc(q.ai)}</span>`;
+    const other = [...new Set(q.events)].filter((e) => e !== S.data.event).map((e) => S.index.events.find((x) => x.event === e)).filter(Boolean)
+      .map((e) => `<a class="btn" href="#${esc(e.slug)}">Open ${esc(e.event)} ${e.year || ''}</a>`).join('');
     const un = q.untagged.map((u) => `<span class="qt no" title="No faces named ${esc(u)} yet">${esc(u)}</span>`).join('');
-    el.innerHTML = `<span>Showing</span>${q.used.map((u) => `<span class="qt">${esc(u)}</span>`).join('')}${un}${ai}` +
+    el.innerHTML = `<span>Showing</span>${q.used.map((u) => `<span class="qt">${esc(u)}</span>`).join('')}${un}${ai}${other}` +
       (q.untagged.length ? `<span>${esc(q.untagged.join(', '))} ${q.untagged.length > 1 ? "aren't" : "isn't"} named on any face yet: name them under All faces.</span>` : '') +
       (q.loading ? `<span>${q.slow && !AI.model ? 'Loading AI search, first time on this device only (about 125 MB)…' : 'Searching…'}</span>` : '') +
       '<button type="button" id="clearSearch">Clear</button>';
@@ -773,12 +815,12 @@
       : a.label.localeCompare(b.label, undefined, { numeric: true }));
     ch.sort(cmp);
     const n = photos.filter(inFolder).length;
-    const crumbs = [`<button class="crumb" data-d="0" ${path.length ? '' : 'aria-current="true"'}>📁 All photos</button>`]
-      .concat(path.map((x, i) => `<span class="sep" aria-hidden="true">›</span><button class="crumb${i >= auto ? ' auto' : ''}" data-d="${i + 1}" ${i === path.length - 1 ? 'aria-current="true"' : ''}>${esc(x)}</button>`));
+    const crumbs = ['<a class="crumb" href="#">📁 All events</a>']
+      .concat(path.map((x, i) => i === 0 ? `<span class="sep" aria-hidden="true">›</span><a class="crumb" href="#">${esc(x)}</a>` : `<span class="sep" aria-hidden="true">›</span><button class="crumb${i >= auto ? ' auto' : ''}" data-d="${i + 1}" ${i === path.length - 1 ? 'aria-current="true"' : ''}>${esc(x)}</button>`));
     $('#folders').innerHTML = `<div class="crumbs">${crumbs.join('')}<span class="n">${n}</span></div>` +
       (ch.length ? `<div class="kids">${ch.map((c) => `<button class="chip" data-k="${esc(c.label)}">${esc(c.label)}<small>${c.n}</small></button>`).join('')}</div>` : '');
     const go = (p) => { S.path = p; renderGames(); renderTags(); renderPeople(); renderGrid(); };
-    $('#folders').querySelectorAll('.crumb').forEach((b) => (b.onclick = () => go(path.slice(0, +b.dataset.d))));
+    $('#folders').querySelectorAll('button.crumb').forEach((b) => (b.onclick = () => go(path.slice(0, +b.dataset.d))));
     $('#folders').querySelectorAll('.kids .chip').forEach((b) => (b.onclick = () => go([...path, b.dataset.k])));
   }
 
@@ -1012,6 +1054,7 @@
   // Test one photo from each game folder inside; show again the ones that open.
   async function recheckLinks(only) {
     if (LK.busy) return 0;
+    const open = S.data;
     LK.busy = true; renderLinks();
     let back = 0;
     for (const h of brokenFolders().filter((x) => !only || x.path === only)) {
@@ -1022,6 +1065,7 @@
     }
     for (const id of [...LK.failed]) if (await loads(id)) { LK.failed.delete(id); back++; }
     LK.busy = false;
+    if (S.data !== open) { if (S.data) recheckLinks(); return 0; }
     if (back) { S.data.photos = S.everyPhoto.filter((p) => !p.off && !LK.failed.has(p.id)); renderAll(); toast(back === 1 ? '1 photo is back' : `${back} photos are back`); }
     renderLinks();
     return back;
@@ -1079,7 +1123,6 @@
     if (f === 'sugg' && !openSugg(p).length) return false;
     if (f === 'unnamed' && p.name) return false;
     if (f === 'named' && !p.name) return false;
-    if (S.path[1] && p.event && p.event !== S.path[1]) return false; // the event open in the folder browser
     const words = S.fv.q.toLowerCase().split(/\s+/).filter(Boolean);
     if (!words.length) return true;
     const t = faceText(p);
@@ -1090,7 +1133,7 @@
     const sg = openSugg(p)[0], pl = rosterOf(p);
     const sub = isHidden(p) ? '' : p.name ? (needsCheck(p) ? '⚠ check' : '') + (pl ? ` #${pl.number} · ${teamName(pl.team)}` : '') :
       sg ? `${nick(PLAYERS[sg.player])} #${PLAYERS[sg.player].number}?` : (p.teams || []).map(teamName).join(' / ');
-    const where = p.event && !S.path[1] && !rosterGroup(p) ? p.event : '';
+    const where = '';
     return `<span class="count">${p.count}</span><img src="${esc(urls[p.face] || '')}" alt="" loading="lazy">
       <span class="nm ${p.name ? '' : 'anon'}">${esc(personLabel(p.id))}</span><span class="sub2 ${sg || needsCheck(p) ? 'gold' : ''}">${esc([sub, where].filter(Boolean).join(' · '))}</span>`;
   }
